@@ -3,7 +3,7 @@
 All notable changes to the `hadron` Proton Drive library. The module is
 pre-1.0: the API may still change between minor versions.
 
-## 0.10.0 — Unreleased
+## 0.10.0 — 2026-12-31
 
 ### Breaking changes
 
