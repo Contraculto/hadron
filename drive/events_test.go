@@ -154,11 +154,18 @@ func TestSyncFollowsEventChainAndPurgesCache(t *testing.T) {
 			"Code":    1000,
 			"EventID": "evt3",
 			"More":    0,
-			"Events": []map[string]any{{
-				"EventType": 2,
-				"EventID":   "evt2-1",
-				"Link":      map[string]any{"LinkID": "link2", "ParentLinkID": w.rootID},
-			}},
+			"Events": []map[string]any{
+				{
+					"EventType": 2,
+					"EventID":   "evt2-1",
+					"Link":      map[string]any{"LinkID": "link1", "ParentLinkID": w.rootID, "IsTrashed": true},
+				},
+				{
+					"EventType": 1,
+					"EventID":   "evt2-2",
+					"Link":      map[string]any{"LinkID": "link2", "ParentLinkID": w.rootID},
+				},
+			},
 		})
 	})
 	srv := httptest.NewServer(mux)
@@ -174,12 +181,18 @@ func TestSyncFollowsEventChainAndPurgesCache(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	changed, err := client.Sync(context.Background(), "vol1")
+	res, err := client.SyncChanges(context.Background(), "vol1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !changed {
-		t.Fatal("expected changed = true")
+	if !res.Changed || res.Refresh || res.EventCount != 3 {
+		t.Fatalf("SyncChanges result = %+v, want Changed=true Refresh=false EventCount=3", res)
+	}
+	if len(res.Changes) != 2 ||
+		res.Changes[0].LinkID != "link1" || res.Changes[0].ParentLinkID != w.rootID ||
+		res.Changes[0].EventType != 2 || !res.Changes[0].Trashed ||
+		res.Changes[1].LinkID != "link2" || res.Changes[1].EventType != 1 || res.Changes[1].Trashed {
+		t.Fatalf("SyncChanges changes = %+v", res.Changes)
 	}
 
 	if latestCalls != 1 {
@@ -320,4 +333,46 @@ func TestSyncNoOpWhenCursorMatchesLatest(t *testing.T) {
 	if err != nil || !ok || cursor != "evtX" {
 		t.Fatalf("cursor=%q ok=%v err=%v", cursor, ok, err)
 	}
+}
+
+func TestSyncChangesTruncatesLargeChangeSets(t *testing.T) {
+	events := make([]map[string]any, maxSyncChanges+1)
+	for i := range events {
+		events[i] = map[string]any{
+			"EventType": 1,
+			"EventID":   "e",
+			"Link":      map[string]any{"LinkID": "link-" + jsonNumber(i), "ParentLinkID": "parent"},
+		}
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"Code": 1000, "EventID": "ev2", "More": 0, "Events": events,
+		})
+	}))
+	defer srv.Close()
+	c := &Client{api: api.New(api.Config{BaseURL: srv.URL, AppVersion: "test"})}
+	res, next, err := c.pollVolumeEventChain(context.Background(), "vol", "ev1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next != "ev2" || !res.Changed || !res.Truncated {
+		t.Fatalf("result = %+v next=%q", res, next)
+	}
+	if res.EventCount != maxSyncChanges+1 || len(res.Changes) != maxSyncChanges {
+		t.Fatalf("EventCount=%d Changes=%d, want %d / %d", res.EventCount, len(res.Changes), maxSyncChanges+1, maxSyncChanges)
+	}
+}
+
+func jsonNumber(i int) string {
+	if i == 0 {
+		return "0"
+	}
+	var buf [20]byte
+	pos := len(buf)
+	for i > 0 {
+		pos--
+		buf[pos] = byte('0' + i%10)
+		i /= 10
+	}
+	return string(buf[pos:])
 }

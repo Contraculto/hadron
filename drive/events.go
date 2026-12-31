@@ -9,7 +9,34 @@ import (
 	"github.com/Contraculto/hadron/api"
 )
 
-const maxEventPages = 100
+const (
+	maxEventPages = 100
+	// maxSyncChanges bounds the per-link detail returned by SyncChanges; when
+	// exceeded, Truncated is set and callers should treat the change as a full
+	// refresh rather than skipping work based on incomplete details.
+	maxSyncChanges = 1000
+)
+
+// SyncChange is one node-level change observed in a volume event chain.
+type SyncChange struct {
+	EventType    int
+	LinkID       string
+	ParentLinkID string
+	Trashed      bool
+	Shared       bool
+}
+
+// SyncResult describes what one volume-events poll observed. Changed is true
+// whenever the caller should refresh views; Refresh means the server requested
+// a full refresh (its cursor was reset) and Changes may be empty/incomplete.
+// Changes holds unique links in first-seen order, capped at maxSyncChanges.
+type SyncResult struct {
+	Changed    bool
+	Refresh    bool
+	EventCount int
+	Truncated  bool
+	Changes    []SyncChange
+}
 
 // Sync polls the volume event stream and invalidates cached entity metadata
 // when changes are detected, returning whether callers should refresh views
@@ -28,6 +55,15 @@ const maxEventPages = 100
 // the background for shared volumes (with ~1s jitter), scheduling the next
 // timer only after the previous Sync call has returned.
 func (c *Client) Sync(ctx context.Context, volumeID string) (bool, error) {
+	res, err := c.SyncChanges(ctx, volumeID)
+	return res.Changed, err
+}
+
+// SyncChanges polls the volume event stream like Sync but returns the changed
+// links and counts so callers can refresh only affected views instead of
+// walking everything. On an error the returned SyncResult is zero: the cursor
+// was not advanced, so the next poll replays the same events.
+func (c *Client) SyncChanges(ctx context.Context, volumeID string) (SyncResult, error) {
 	if c.cache == nil || c.userID == "" {
 		return c.syncCacheless(ctx, volumeID)
 	}
@@ -49,7 +85,7 @@ func volumeEventFetchError(op string, err error) error {
 	return fmt.Errorf("%s: %w", op, err)
 }
 
-func (c *Client) syncCacheless(ctx context.Context, volumeID string) (bool, error) {
+func (c *Client) syncCacheless(ctx context.Context, volumeID string) (SyncResult, error) {
 	c.eventMemMu.Lock()
 	defer c.eventMemMu.Unlock()
 	if c.eventMemCursors == nil {
@@ -59,49 +95,49 @@ func (c *Client) syncCacheless(ctx context.Context, volumeID string) (bool, erro
 	if cursor == "" {
 		var latest api.VolumeEventLatest
 		if err := c.api.Get(ctx, "/drive/volumes/"+volumeID+"/events/latest", &latest); err != nil {
-			return false, volumeEventFetchError("get latest volume event", err)
+			return SyncResult{}, volumeEventFetchError("get latest volume event", err)
 		}
 		c.eventMemCursors[volumeID] = latest.EventID
-		return false, nil
+		return SyncResult{}, nil
 	}
 
-	changed, next, err := c.pollVolumeEventChain(ctx, volumeID, cursor)
+	res, next, err := c.pollVolumeEventChain(ctx, volumeID, cursor)
 	if err != nil {
-		return changed, err
+		return SyncResult{}, err
 	}
 	c.eventMemCursors[volumeID] = next
-	return changed, nil
+	return res, nil
 }
 
-func (c *Client) syncCached(ctx context.Context, volumeID string) (bool, error) {
+func (c *Client) syncCached(ctx context.Context, volumeID string) (SyncResult, error) {
 	var latest api.VolumeEventLatest
 	if err := c.api.Get(ctx, "/drive/volumes/"+volumeID+"/events/latest", &latest); err != nil {
-		return false, volumeEventFetchError("get latest volume event", err)
+		return SyncResult{}, volumeEventFetchError("get latest volume event", err)
 	}
 
 	cursor, ok, err := c.cache.GetEventCursor(c.userID, volumeID)
 	if err != nil {
-		return false, fmt.Errorf("get event cursor: %w", err)
+		return SyncResult{}, fmt.Errorf("get event cursor: %w", err)
 	}
 	if !ok {
-		return false, c.cache.SetEventCursor(c.userID, volumeID, latest.EventID)
+		return SyncResult{}, c.cache.SetEventCursor(c.userID, volumeID, latest.EventID)
 	}
 	if cursor == latest.EventID {
-		return false, nil
+		return SyncResult{}, nil
 	}
 
-	changed, next, err := c.pollVolumeEventChain(ctx, volumeID, cursor)
+	res, next, err := c.pollVolumeEventChain(ctx, volumeID, cursor)
 	if err != nil {
-		return changed, err
+		return SyncResult{}, err
 	}
 	// Invalidate non-meta entities once per Sync call (never purging "meta"
 	// rows such as client_uid). Persist cursor even on fast-forward-only polls.
-	if changed {
+	if res.Changed {
 		if err := c.cache.PurgeEntitiesExceptKinds(c.userID, "meta"); err != nil {
-			return false, fmt.Errorf("purge entities: %w", err)
+			return SyncResult{}, fmt.Errorf("purge entities: %w", err)
 		}
 	}
-	return changed, c.cache.SetEventCursor(c.userID, volumeID, next)
+	return res, c.cache.SetEventCursor(c.userID, volumeID, next)
 }
 
 // pollVolumeEventChain pages /events/{cursor} following Proton's
@@ -109,37 +145,63 @@ func (c *Client) syncCached(ctx context.Context, volumeID string) (bool, error) 
 // = response EventID), an empty Events list with an advanced EventID fast-forwards
 // and breaks, and More=true requires a strictly advancing EventID and caps at
 // maxEventPages. On error the cursor is not advanced by callers.
-func (c *Client) pollVolumeEventChain(ctx context.Context, volumeID, cursor string) (bool, string, error) {
-	changed := false
+func (c *Client) pollVolumeEventChain(ctx context.Context, volumeID, cursor string) (SyncResult, string, error) {
+	var res SyncResult
+	seen := map[string]int{}
 	for page := 0; ; page++ {
 		var resp api.VolumeEventsResponse
 		path := "/drive/v2/volumes/" + volumeID + "/events/" + cursor
 		if err := c.api.Get(ctx, path, &resp); err != nil {
-			return changed, cursor, volumeEventFetchError("get volume events", err)
+			return SyncResult{}, cursor, volumeEventFetchError("get volume events", err)
 		}
 		if resp.EventID == "" {
-			return changed, cursor, fmt.Errorf("get volume events from %s: response has empty EventID", cursor)
+			return SyncResult{}, cursor, fmt.Errorf("get volume events from %s: response has empty EventID", cursor)
 		}
 		if resp.Refresh > 0 {
-			return true, resp.EventID, nil
+			res.Changed = true
+			res.Refresh = true
+			return res, resp.EventID, nil
 		}
 		if resp.More != 0 && resp.EventID == cursor {
-			return changed, cursor, fmt.Errorf("get volume events: cursor %q did not advance (More=%d)", cursor, resp.More)
+			return SyncResult{}, cursor, fmt.Errorf("get volume events: cursor %q did not advance (More=%d)", cursor, resp.More)
 		}
 		if len(resp.Events) == 0 && resp.EventID != cursor {
 			// FastForward: inactive volume advanced its latest event ID with no
 			// node events to report; update cursor and stop paging.
-			return changed, resp.EventID, nil
+			return res, resp.EventID, nil
 		}
 		if len(resp.Events) > 0 {
-			changed = true
+			res.Changed = true
+			for _, ev := range resp.Events {
+				res.EventCount++
+				ch := SyncChange{
+					EventType:    ev.EventType,
+					LinkID:       ev.Link.LinkID,
+					ParentLinkID: ev.Link.ParentLinkID,
+					Trashed:      ev.Link.IsTrashed,
+					Shared:       ev.Link.IsShared,
+				}
+				if ch.LinkID == "" {
+					continue
+				}
+				if idx, ok := seen[ch.LinkID]; ok {
+					res.Changes[idx] = ch
+					continue
+				}
+				if len(res.Changes) >= maxSyncChanges {
+					res.Truncated = true
+					continue
+				}
+				seen[ch.LinkID] = len(res.Changes)
+				res.Changes = append(res.Changes, ch)
+			}
 		}
 		cursor = resp.EventID
 		if resp.More == 0 {
-			return changed, cursor, nil
+			return res, cursor, nil
 		}
 		if page+1 >= maxEventPages {
-			return changed, cursor, fmt.Errorf("get volume events: exceeded %d pages without finishing", maxEventPages)
+			return SyncResult{}, cursor, fmt.Errorf("get volume events: exceeded %d pages without finishing", maxEventPages)
 		}
 	}
 }

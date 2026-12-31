@@ -48,6 +48,10 @@ type Store struct {
 	// successful token refresh cannot be persisted to the keyring. Refresh
 	// itself still succeeds in memory.
 	OnPersistError func(err error)
+	// OnRequirements, when non-nil, is called once per Proton API response
+	// carrying x-pm-drive-requirements or x-pm-drive-platform-requirements.
+	// Both Login and Bootstrap wire it into the underlying api.Client.
+	OnRequirements func(api.Requirements)
 }
 
 func (s Store) requireService() error {
@@ -319,6 +323,7 @@ func (s Store) Login(ctx context.Context, creds auth.Credentials) (*auth.Session
 		BaseURL:        s.BaseURL,
 		AppVersion:     s.AppVersion,
 		MaxConcurrency: 8,
+		OnRequirements: s.OnRequirements,
 	})
 	defer ac.CloseIdleConnections()
 	return auth.Login(ctx, ac, creds)
@@ -346,7 +351,12 @@ func (s Store) Bootstrap(ctx context.Context, sess *auth.Session, mailboxPass st
 	if err != nil {
 		return nil, fmt.Errorf("open cache: %w", err)
 	}
-	ac := api.New(api.Config{BaseURL: s.BaseURL, AppVersion: s.AppVersion, MaxConcurrency: 15})
+	ac := api.New(api.Config{
+		BaseURL:        s.BaseURL,
+		AppVersion:     s.AppVersion,
+		MaxConcurrency: 15,
+		OnRequirements: s.OnRequirements,
+	})
 	uid, at, _ := sess.Tokens()
 	ac.SetAuth(uid, at)
 	// Enable auto-refresh: stored/fresh tokens may need a refresh cycle. The

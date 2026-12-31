@@ -591,3 +591,45 @@ func TestStoreErrorBranchesAndOpen(t *testing.T) {
 		t.Fatal("Login against dead server succeeded")
 	}
 }
+
+func TestStoreForwardsRequirementHeaders(t *testing.T) {
+	s := testStore(t)
+	var got []api.Requirements
+	s.OnRequirements = func(r api.Requirements) { got = append(got, r) }
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("x-pm-drive-platform-requirements", "required=2.0.0 suggested=9.9.9")
+		w.Header().Set("x-pm-drive-requirements", "drive=1 docs=2")
+		switch r.URL.Path {
+		case "/core/v4/users":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Code": 1000,
+				"User": map[string]any{"ID": "u1", "Name": "rod", "Email": "rod@example.com"},
+			})
+		case "/auth/v4/info":
+			_ = json.NewEncoder(w).Encode(map[string]any{"Code": 8002, "Error": "Invalid credentials"})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"Code": 1000, "Addresses": []any{}})
+		}
+	}))
+	defer srv.Close()
+	s.BaseURL = srv.URL
+
+	sess := &auth.Session{UID: "u1", AccessToken: "at", RefreshToken: "rt", PasswordMode: 1}
+	if _, err := s.Bootstrap(context.Background(), sess, "pass"); err == nil {
+		t.Fatal("Bootstrap unexpectedly succeeded with no addresses")
+	}
+	if len(got) == 0 {
+		t.Fatal("Bootstrap did not forward requirement headers")
+	}
+	if got[0].RequiredVersion != "2.0.0" || got[0].SuggestedVersion != "9.9.9" || got[0].FeatureMasks["docs"] != 2 {
+		t.Fatalf("Bootstrap requirements = %+v", got[0])
+	}
+
+	got = nil
+	if _, err := s.Login(context.Background(), auth.Credentials{Username: "u", Password: "p"}); err == nil {
+		t.Fatal("Login unexpectedly succeeded")
+	}
+	if len(got) == 0 || got[0].RequiredVersion != "2.0.0" {
+		t.Fatalf("Login requirements = %+v", got)
+	}
+}

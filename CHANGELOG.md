@@ -99,7 +99,8 @@ pre-1.0: the API may still change between minor versions.
   `ServerTimeOffset()` (server clock offset from `x-pm-date` or `Date`), and
   `api.Config.OnRequirements` with `api.Requirements` parsing
   `x-pm-drive-requirements` and `x-pm-drive-platform-requirements`.
-  `api.Client.GetRawLimit` bounds raw download bytes read.
+  `session.Store.OnRequirements` forwards the hook through `Login` and
+  `Bootstrap`. `api.Client.GetRawLimit` bounds raw download bytes read.
 - `crypto` AEAD APIs: `SessionKey.AEAD`, `GenerateSessionKeyAEAD`,
   `GenerateNodeKeyAEAD`, `GenerateNodeKeyWithConfig`, `EncryptKeyPacket` v6
   support via `ArmorKeyPacketBase64`, `EncryptSignatureKeyPacket` (PKESK v3 for
@@ -121,10 +122,12 @@ pre-1.0: the API may still change between minor versions.
   (`RedirectURI: "https://proton.me"`, `UID` in `x-pm-uid` header rather than
   JSON body). Keyring writes for background refreshes are serialized per
   keyring service.
-- `Client.Sync` support for cacheless clients (in-memory per-client cursor,
-  baseline from `events/latest` on first call), official `Refresh` immediate
-  break and `FastForward` cursor handling, non-advancing `More` guard, and
-  `ErrVolumeLost` on event code `2501`/HTTP 404.
+- `Client.SyncChanges` returning changed link/parent IDs, event count and
+  `Refresh`/`Truncated` flags (unique links capped at 1000), with `Client.Sync`
+  preserved as the boolean wrapper. Cacheless clients keep an in-memory
+  per-client cursor with baseline from `events/latest` on first call; official
+  `Refresh` immediate break, `FastForward` cursor handling, non-advancing `More`
+  guard, and `ErrVolumeLost` on event code `2501`/HTTP 404.
 - Block self-verification before upload with one encryption retry on mismatch
   and `ChecksumVerified: true` on commit. Signed, non-AEAD XAttr with RFC3339
   `ModificationTime`, `Size`, and `BlockSizes` (`[]` for zero-byte files).
