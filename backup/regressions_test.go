@@ -200,15 +200,15 @@ func TestInternalArtifactsAndIndexInsideRootAreNeverSynced(t *testing.T) {
 	local := t.TempDir()
 	writeTree(t, local, map[string]string{
 		"a.txt":                      "a",
-		".pdrive-download-crash":     "partial",
-		".pdrive-spool-crash":        "spool",
+		".hadron-download-crash":     "partial",
+		".hadron-spool-crash":        "spool",
 		".index-123.tmp":             "tmp-index",
-		"nested/.pdrive-spool-dir/x": "nested",
+		"nested/.hadron-spool-dir/x": "nested",
 		"nested/.index-9.tmp":        "nested-index",
 	})
 	statePath := filepath.Join(local, "sync-index.json")
 	fr := newFakeRemote(rootNode())
-	fr.putRemoteFile(t, rootNode(), ".pdrive-spool-remote-stale", []byte("remote leftover"))
+	fr.putRemoteFile(t, rootNode(), ".hadron-spool-remote-stale", []byte("remote leftover"))
 
 	res1, err := newTestEngine(t, fr, local, statePath, nil).Run(context.Background())
 	if err != nil {
@@ -226,7 +226,7 @@ func TestInternalArtifactsAndIndexInsideRootAreNeverSynced(t *testing.T) {
 	if res2.Pending() != 0 || len(res2.Conflicts) != 0 {
 		t.Fatalf("Run 2 pending = %+v, want clean run", res2)
 	}
-	wantRemote := []string{"a.txt", ".pdrive-spool-remote-stale", "nested"}
+	wantRemote := []string{"a.txt", ".hadron-spool-remote-stale", "nested"}
 	sort.Strings(wantRemote)
 	if got := fr.remotePaths(t, rootNode()); !equalStrings(got, wantRemote) {
 		t.Fatalf("remote paths = %v, want %v", got, wantRemote)
@@ -245,14 +245,14 @@ func TestOnlyInternalArtifactsInIndexDoesNotTripEmptyScanGuard(t *testing.T) {
 	statePath := filepath.Join(local, "sync-index.json")
 	seed := &Index{path: statePath, dirty: true, Entries: map[string]Entry{
 		"sync-index.json":      {Kind: KindFile, LinkID: "self"},
-		".pdrive-spool-left":   {Kind: KindFile, LinkID: "spool"},
-		".pdrive-download-old": {Kind: KindFile, LinkID: "dl"},
+		".hadron-spool-left":   {Kind: KindFile, LinkID: "spool"},
+		".hadron-download-old": {Kind: KindFile, LinkID: "dl"},
 	}}
 	if err := seed.Save(); err != nil {
 		t.Fatal(err)
 	}
 	fr := newFakeRemote(rootNode())
-	fr.putRemoteFile(t, rootNode(), ".pdrive-spool-remote", []byte("keep me"))
+	fr.putRemoteFile(t, rootNode(), ".hadron-spool-remote", []byte("keep me"))
 	res, err := newTestEngine(t, fr, local, statePath, func(o *Options) { o.DeleteRemote = true }).Run(context.Background())
 	if err != nil {
 		t.Fatalf("Run: %v", err)
@@ -294,12 +294,12 @@ func TestUploadSpoolOptionWiringAndArtifactFilter(t *testing.T) {
 		t.Fatalf("Upload option counts = %v, want [2 3]", counts)
 	}
 	f := newPathFilter(nil, nil)
-	for _, rel := range []string{".pdrive-spool-abc", ".pdrive-download-1", ".index-x.tmp", "dir/.pdrive-spool-y"} {
+	for _, rel := range []string{".hadron-spool-abc", ".hadron-download-1", ".index-x.tmp", "dir/.hadron-spool-y"} {
 		if !f.skip(rel, false) {
 			t.Fatalf("skip(%q) = false", rel)
 		}
 	}
-	for _, rel := range []string{"normal.txt", ".pdrive-file", "index-1.tmp", ".index"} {
+	for _, rel := range []string{"normal.txt", ".hadron-file", "index-1.tmp", ".index"} {
 		if f.skip(rel, false) {
 			t.Fatalf("normal user file %q was skipped", rel)
 		}

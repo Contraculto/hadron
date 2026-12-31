@@ -13,6 +13,10 @@ pre-1.0: the API may still change between minor versions.
   (`hadron/api`, `hadron/auth`, `hadron/crypto`, `hadron/cache`, `hadron/drive`,
   `hadron/session`, `hadron/backup`); the old `/proton/...` import subpaths are
   removed. Keyring service names belong to the embedding app and are unchanged.
+- **Internal temp files use the `.hadron-` prefix.** Upload spool files
+  (`.hadron-spool-*`), download temporaries (`.hadron-download-*` and
+  `.hadron-*.part`) and the sync engine artifact filter moved off the old
+  `.pdrive-` prefix after the app was renamed to Subatomic.
 - `session.Store.AppVersion` and `api.New` on official Proton base URLs must
   pass `api.ValidateAppVersion`: `external-drive-{name}@{semver}[-{channel}][+{suffix}]`
   with `{name}` matching `[a-z_]+`. `Store.Logout` skips revocation HTTP for an

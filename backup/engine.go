@@ -145,9 +145,8 @@ type Options struct {
 	// buffers encrypted blocks in memory up to 32 MiB before spooling to disk
 	// (SpoolDir or system temp), and a *drive.Client caps total concurrent
 	// block transfers across all files at 6 by default (drive.WithBlockConcurrency).
-	// Keep ParallelFiles modest (4–8) even in callers such as pdrive that
-	// currently pass 32: higher file parallelism adds memory pressure without
-	// exceeding the client's block transfer cap.
+	// Keep ParallelFiles modest (4–8): higher file parallelism adds memory
+	// pressure without exceeding the client's block transfer cap.
 	ParallelFiles int
 	// SpoolDir is the directory for encrypted upload spool files above 32 MiB.
 	// Empty uses the system temp directory.
@@ -1086,7 +1085,7 @@ func (e *Engine) downloadFile(ctx context.Context, rel string, node *drive.Node,
 	}
 	defer func() { _ = rc.Close() }()
 
-	tmp, err := os.CreateTemp(dir, ".pdrive-download-*")
+	tmp, err := os.CreateTemp(dir, ".hadron-download-*")
 	if err != nil {
 		return 0, 0, err
 	}

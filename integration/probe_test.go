@@ -161,7 +161,7 @@ func TestProbeTrashAndRename(t *testing.T) {
 	p, cli, root := newProber(t)
 	ctx := context.Background()
 
-	name := fmt.Sprintf("pdrive-probe-%d.txt", time.Now().Unix())
+	name := fmt.Sprintf("subatomic-probe-%d.txt", time.Now().Unix())
 	f, err := cli.Upload(ctx, root, name, strings.NewReader("probe"))
 	if err != nil {
 		t.Fatalf("upload: %v", err)

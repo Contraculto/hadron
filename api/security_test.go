@@ -19,7 +19,7 @@ func TestValidateAppVersion(t *testing.T) {
 		"external-drive-myapp@1.0.0-alpha",
 		"external-drive-my_app@2.0.0-beta",
 		"external-drive-hadron@0.10.0-alpha+abc123f",
-		"external-drive-pdrive@0.8.0-alpha",
+		"external-drive-subatomic@0.8.0-alpha",
 		"external-drive-photo_backup@1.2.3-stable+build.001-x",
 		"external-drive-test@0.0.0",
 	}
@@ -58,7 +58,7 @@ func TestBaseURLValidationRules(t *testing.T) {
 	valid := []Config{
 		{AppVersion: "external-drive-test@1.0.0-alpha"},
 		{BaseURL: "https://mail.proton.me/api", AppVersion: "external-drive-test@1.0.0-alpha"},
-		{BaseURL: "https://proton.me/api", AppVersion: "external-drive-pdrive@0.8.0-alpha"},
+		{BaseURL: "https://proton.me/api", AppVersion: "external-drive-subatomic@0.8.0-alpha"},
 		{BaseURL: "https://drive-api.protonmail.ch/api", AppVersion: "external-drive-a_b@1.0.0-stable"},
 		{BaseURL: "http://localhost:8080/api", AppVersion: "test"},
 		{BaseURL: "http://127.0.0.1:8080/api", AppVersion: "test"},

@@ -159,8 +159,8 @@ func (f pathFilter) skip(rel string, isDir bool) bool {
 		return true
 	}
 	base := path.Base(rel)
-	if strings.HasPrefix(base, ".pdrive-download-") ||
-		strings.HasPrefix(base, ".pdrive-spool-") ||
+	if strings.HasPrefix(base, ".hadron-download-") ||
+		strings.HasPrefix(base, ".hadron-spool-") ||
 		strings.HasPrefix(base, ".index-") {
 		return true
 	}

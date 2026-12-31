@@ -53,7 +53,7 @@ func TestAppVersionFullShapeValidationOnStore(t *testing.T) {
 	valid := []string{
 		"external-drive-my_app@2.0.0-beta",
 		"external-drive-hadron@0.10.0-alpha+abc123f",
-		"external-drive-pdrive@0.8.0-alpha",
+		"external-drive-subatomic@0.8.0-alpha",
 		"external-drive-myapp@1.0.0-alpha",
 	}
 	for _, av := range valid {

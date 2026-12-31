@@ -187,7 +187,7 @@ func (c *Client) downloadToFile(ctx context.Context, n *Node, dst string, progre
 	}
 	defer func() { _ = rc.Close() }()
 
-	tmp, err := os.CreateTemp(filepath.Dir(dst), ".pdrive-*.part")
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".hadron-*.part")
 	if err != nil {
 		return 0, err
 	}

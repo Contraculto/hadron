@@ -35,7 +35,7 @@ var ErrNotFound = errors.New("session: no stored session")
 
 // Store is one application's Proton session and cache namespace.
 type Store struct {
-	// Service is the OS keyring service name, e.g. "pdrive" or "backup-proton".
+	// Service is the OS keyring service name, e.g. "subatomic" or "backup-proton".
 	Service string
 	// CacheDir holds the encrypted crypto/entity cache.
 	CacheDir string

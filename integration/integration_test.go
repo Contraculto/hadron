@@ -91,7 +91,7 @@ func TestM0Slice(t *testing.T) {
 	if _, err := rand.Read(content); err != nil {
 		t.Fatal(err)
 	}
-	name := fmt.Sprintf("pdrive-m0-test-%d.bin", time.Now().Unix())
+	name := fmt.Sprintf("subatomic-m0-test-%d.bin", time.Now().Unix())
 	up, err := dc.Upload(ctx, root, name, bytes.NewReader(content))
 	if err != nil {
 		t.Fatalf("upload: %v", err)
@@ -192,7 +192,7 @@ func TestFolderSlice(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	folderName := fmt.Sprintf("pdrive-it-folder-%d", time.Now().Unix())
+	folderName := fmt.Sprintf("subatomic-it-folder-%d", time.Now().Unix())
 	folder, err := cli.CreateFolder(ctx, root, folderName)
 	if err != nil {
 		t.Fatalf("create folder: %v", err)
@@ -310,7 +310,7 @@ func TestBackupSlice(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	folderName := fmt.Sprintf("pdrive-backup-%d", time.Now().Unix())
+	folderName := fmt.Sprintf("subatomic-backup-%d", time.Now().Unix())
 	folder, err := cli.CreateFolder(ctx, root, folderName)
 	if err != nil {
 		t.Fatalf("create folder: %v", err)
@@ -462,8 +462,8 @@ func TestMutationSlice(t *testing.T) {
 	}
 
 	stamp := time.Now().Unix()
-	nameA := fmt.Sprintf("pdrive-it-a-%d", stamp)
-	nameB := fmt.Sprintf("pdrive-it-b-%d", stamp)
+	nameA := fmt.Sprintf("subatomic-it-a-%d", stamp)
+	nameB := fmt.Sprintf("subatomic-it-b-%d", stamp)
 	a, err := cli.CreateFolder(ctx, root, nameA)
 	if err != nil {
 		t.Fatalf("create folder a: %v", err)
@@ -691,7 +691,7 @@ func TestTwoWaySlice(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	folderName := fmt.Sprintf("pdrive-twoway-%d", time.Now().Unix())
+	folderName := fmt.Sprintf("subatomic-twoway-%d", time.Now().Unix())
 	folder, err := cli.CreateFolder(ctx, root, folderName)
 	if err != nil {
 		t.Fatalf("create folder: %v", err)
@@ -920,7 +920,7 @@ func TestSelectiveSyncSlice(t *testing.T) {
 		}
 	}
 
-	folderName := fmt.Sprintf("pdrive-selective-%d", time.Now().Unix())
+	folderName := fmt.Sprintf("subatomic-selective-%d", time.Now().Unix())
 	folder, err := cli.CreateFolder(ctx, root, folderName)
 	if err != nil {
 		t.Fatalf("create folder: %v", err)
@@ -1100,7 +1100,7 @@ func TestDownloadTreeSlice(t *testing.T) {
 		}
 	}
 
-	folderName := fmt.Sprintf("pdrive-tree-%d", time.Now().Unix())
+	folderName := fmt.Sprintf("subatomic-tree-%d", time.Now().Unix())
 	folder, err := cli.CreateFolder(ctx, root, folderName)
 	if err != nil {
 		t.Fatalf("create folder: %v", err)

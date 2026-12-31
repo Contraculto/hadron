@@ -49,7 +49,7 @@ func TestMountCoversAndUnescape(t *testing.T) {
 	if got := unescapeMount(`/mnt/My\040Drive\134sub`); got != "/mnt/My Drive\\sub" {
 		t.Fatalf("unescapeMount = %q", got)
 	}
-	missing := filepath.Join(os.TempDir(), "pdrive-missing-mount-dev-test")
+	missing := filepath.Join(os.TempDir(), "subatomic-missing-mount-dev-test")
 	if _, err := mountDev(missing); err == nil {
 		t.Fatal("mountDev on missing path must fail")
 	}

@@ -236,9 +236,9 @@ func encryptBlocks(ctx context.Context, sk *crypto.SessionKey, addrKR, nodeKR *c
 				if dir == "" {
 					dir = os.TempDir()
 				}
-				f, serr := os.CreateTemp(dir, ".pdrive-spool-*")
+				f, serr := os.CreateTemp(dir, ".hadron-spool-*")
 				if serr != nil && dir != os.TempDir() {
-					f, serr = os.CreateTemp(os.TempDir(), ".pdrive-spool-*")
+					f, serr = os.CreateTemp(os.TempDir(), ".hadron-spool-*")
 				}
 				if serr != nil {
 					cleanup()

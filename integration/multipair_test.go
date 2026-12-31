@@ -61,11 +61,11 @@ func TestMultiPairSlice(t *testing.T) {
 	}
 
 	stamp := time.Now().Unix()
-	folderA, err := cli.CreateFolder(ctx, root, fmt.Sprintf("pdrive-mp-a-%d", stamp))
+	folderA, err := cli.CreateFolder(ctx, root, fmt.Sprintf("subatomic-mp-a-%d", stamp))
 	if err != nil {
 		t.Fatalf("create folder A: %v", err)
 	}
-	folderB, err := cli.CreateFolder(ctx, root, fmt.Sprintf("pdrive-mp-b-%d", stamp))
+	folderB, err := cli.CreateFolder(ctx, root, fmt.Sprintf("subatomic-mp-b-%d", stamp))
 	if err != nil {
 		t.Fatalf("create folder B: %v", err)
 	}
