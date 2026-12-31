@@ -93,15 +93,15 @@ printf 'nested\n' > "$tmp/fixture/docs/nested.txt"
 state="$tmp/index.json"
 cp "$ROOT/go.sum" "$tmp/smoke/go.sum"
 
-cat > "$tmp/smoke/go.mod" <<EOF
-module protonbackupfullsmoke
-
-go 1.26.0
+{
+    sed 's|^module .*|module protonbackupfullsmoke|' "$ROOT/go.mod"
+    cat <<EOF
 
 require github.com/Contraculto/hadron v0.0.0
 
 replace github.com/Contraculto/hadron => $ROOT
 EOF
+} > "$tmp/smoke/go.mod"
 
 cat > "$tmp/smoke/main.go" <<'GOEOF'
 package main
