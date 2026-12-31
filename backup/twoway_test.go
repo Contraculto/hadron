@@ -228,13 +228,24 @@ func TestTwoWayConflictKeepsBoth(t *testing.T) {
 		t.Fatalf("conflict copy content = %q", got)
 	}
 
-	// The conflict copy is uploaded on the next run, so nothing stays local-only.
+	// The conflict run already uploaded the copy and settled the base path as a
+	// revision, so subsequent runs are pure no-ops with zero new copies.
 	res2, err := newTwoWay(t, fr, local, statePath, nil).Run(context.Background())
 	if err != nil {
 		t.Fatalf("third Run: %v", err)
 	}
-	if res2.Uploaded != 1 {
-		t.Fatalf("third run = %+v, want the conflict copy uploaded", res2)
+	if res2.Pending() != 0 || len(res2.Conflicts) != 0 || res2.Uploaded != 0 || res2.Revised != 0 {
+		t.Fatalf("third run = %+v, want a settled no-op", res2)
+	}
+	if len(fr.uploads) != 2 || len(fr.revisions) != 1 {
+		t.Fatalf("uploads = %v, revisions = %v, want 2 uploads total and 1 revision", fr.uploads, fr.revisions)
+	}
+	baseNode := remoteFileByName(t, fr, rootNode(), "a.txt")
+	fr.mu.Lock()
+	gotBase := string(fr.content[baseNode.LinkID])
+	fr.mu.Unlock()
+	if gotBase != "local edit" {
+		t.Fatalf("remote base content = %q, want local edit", gotBase)
 	}
 }
 

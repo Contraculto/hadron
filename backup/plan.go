@@ -49,9 +49,11 @@ const (
 	LocalWins Policy = iota
 	// RemoteWins leaves the conflict alone and only reports it.
 	RemoteWins
-	// KeepBoth downloads the remote version as a conflict copy and leaves the
-	// local file alone: the copy is uploaded as a new remote file on the next
-	// run, so neither side loses data. This is the default for ModeTwoWay.
+	// KeepBoth settles the original path on the local version: it uploads the
+	// local file as a revision of the remote file, downloads the prior remote
+	// version under a conflict-copy name and uploads that copy as a new remote
+	// file in the same run, recording both paths in the index. This is the
+	// default for ModeTwoWay.
 	KeepBoth
 	// PreferRemote overwrites the local file with the remote version.
 	PreferRemote
@@ -64,17 +66,30 @@ type Item struct {
 	Size    int64
 	ModTime int64 // UnixNano, as scanned locally
 	Remote  *drive.Node
-	// Copy marks a download whose target path is not the remote node's own
-	// path (a conflict copy): the content comes from the remote file, but the
-	// local path is a new file the remote side has never seen, so it must not
-	// inherit the remote node's identity in the index.
+	// Copy marks a conflict-copy transfer: on a Download the target path is not
+	// the remote node's own path, so it must not inherit the remote node's
+	// LinkID in the index; on an Upload it is the matching new-file upload of
+	// that downloaded copy (size and mtime filled from the download).
 	Copy bool
+	// dependsOnCopy, on a KeepBoth base-path revision, is the conflict-copy
+	// path whose download must succeed locally before the revision uploads.
+	dependsOnCopy string
 }
 
 // LocalMove renames or moves a local file to follow a remote rename.
 type LocalMove struct {
 	From    string // current relative path
 	To      string // target relative path
+	Node    *drive.Node
+	Size    int64 // local size at scan time
+	ModTime int64 // local mtime (ns) at scan time
+}
+
+// RemoteMove moves or renames an existing remote node to follow an
+// unambiguous local rename (planned only when Remote implements Move).
+type RemoteMove struct {
+	From    string // previous relative path
+	To      string // new relative path
 	Node    *drive.Node
 	Size    int64 // local size at scan time
 	ModTime int64 // local mtime (ns) at scan time
@@ -104,8 +119,9 @@ type Plan struct {
 	LocalDeletes []Item      // local files to remove (only with DeleteLocal)
 
 	// Content transfer.
-	Uploads   []Item // new local files
-	Revisions []Item // local files replacing their remote counterpart
+	Uploads     []Item       // new local files
+	Revisions   []Item       // local files replacing their remote counterpart
+	RemoteMoves []RemoteMove // remote renames following unambiguous local renames
 
 	Conflicts []Conflict
 	Unchanged int
@@ -115,12 +131,48 @@ type Plan struct {
 	// unsafeSkipped records index entries forgotten because their names are
 	// unsafe to list, so the engine can log them.
 	unsafeSkipped []string
+	// used reserves paths claimed by the scan, listing, index or this plan so
+	// conflict copies never collide with an existing local or remote file.
+	used map[string]bool
 }
 
 // Pending returns how many mutating operations the plan contains.
 func (p Plan) Pending() int {
 	return len(p.Folders) + len(p.Deletes) + len(p.LocalFolders) + len(p.Downloads) +
-		len(p.LocalMoves) + len(p.LocalDeletes) + len(p.Uploads) + len(p.Revisions)
+		len(p.LocalMoves) + len(p.LocalDeletes) + len(p.Uploads) + len(p.Revisions) +
+		len(p.RemoteMoves)
+}
+
+// PlanSummary is a compact count summary of a Plan, suitable for preview UI.
+type PlanSummary struct {
+	Folders      int
+	LocalFolders int
+	Uploads      int
+	Revisions    int
+	Downloads    int
+	LocalMoves   int
+	RemoteMoves  int
+	Deletes      int
+	LocalDeletes int
+	Conflicts    int
+	Unchanged    int
+}
+
+// Summary returns the operation counts of the plan.
+func (p Plan) Summary() PlanSummary {
+	return PlanSummary{
+		Folders:      len(p.Folders),
+		LocalFolders: len(p.LocalFolders),
+		Uploads:      len(p.Uploads),
+		Revisions:    len(p.Revisions),
+		Downloads:    len(p.Downloads),
+		LocalMoves:   len(p.LocalMoves),
+		RemoteMoves:  len(p.RemoteMoves),
+		Deletes:      len(p.Deletes),
+		LocalDeletes: len(p.LocalDeletes),
+		Conflicts:    len(p.Conflicts),
+		Unchanged:    p.Unchanged,
+	}
 }
 
 // planOptions bundles the knobs that shape a plan.
@@ -137,6 +189,10 @@ type planOptions struct {
 	// their name — or an ancestor's — is unsafe. Their absence from the
 	// listing proves nothing: never delete or re-upload for them.
 	skippedRemoteIDs map[string]bool
+	// moveRemote enables planning parent moves when Remote supports Move.
+	moveRemote bool
+	// renameRemote enables planning remote name changes when Remote supports Rename.
+	renameRemote bool
 }
 
 // policyFor returns the policy for one path: the user's one-shot override when
@@ -168,16 +224,23 @@ func joinRel(dir, base string) string {
 // rules; the important invariant is that remote content is never deleted unless
 // the caller opted in and the remote side has not changed since the last sync.
 func buildPlan(local []localEntry, remote map[string]*drive.Node, idx *Index, o planOptions) Plan {
-	plan := Plan{adopt: map[string]Entry{}}
+	plan := Plan{adopt: map[string]Entry{}, used: map[string]bool{}}
 
 	localFiles := map[string]localEntry{}
 	localDirs := map[string]localEntry{}
 	for _, l := range local {
+		plan.used[l.Rel] = true
 		if l.Dir {
 			localDirs[l.Rel] = l
 		} else {
 			localFiles[l.Rel] = l
 		}
+	}
+	for rel := range remote {
+		plan.used[rel] = true
+	}
+	for rel := range idx.Entries {
+		plan.used[rel] = true
 	}
 	// The remote side keyed by link ID: a node that moved keeps its identity.
 	remoteByID := make(map[string]*drive.Node, len(remote))
@@ -196,12 +259,17 @@ func buildPlan(local []localEntry, remote map[string]*drive.Node, idx *Index, o 
 	}
 
 	planDirectories(&plan, local, remote, idx, o, remoteByID)
+	renames := map[string]RemoteMove{}
+	renameTargets := map[string]bool{}
+	if o.mode == ModeTwoWay && (o.moveRemote || o.renameRemote) {
+		renames, renameTargets = planLocalRenames(&plan, remote, remoteByID, remotePathByID, idx, o, localFiles, localDirs)
+	}
 	if o.mode == ModeTwoWay {
-		planTwoWayFiles(&plan, local, remote, remoteByID, indexedIDs, idx, o, localFiles, localDirs)
+		planTwoWayFiles(&plan, local, remote, remoteByID, indexedIDs, idx, o, localFiles, localDirs, renameTargets)
 	} else {
 		planMirrorFiles(&plan, local, remote, idx, o, localFiles, localDirs)
 	}
-	planDeletions(&plan, remote, remoteByID, remotePathByID, idx, o, localFiles, localDirs)
+	planDeletions(&plan, remote, remoteByID, remotePathByID, idx, o, localFiles, localDirs, renames)
 
 	sortItems(plan.Folders)
 	sortItems(plan.LocalFolders)
@@ -211,6 +279,7 @@ func buildPlan(local []localEntry, remote map[string]*drive.Node, idx *Index, o 
 	sortItems(plan.Deletes)
 	sortItems(plan.LocalDeletes)
 	sort.SliceStable(plan.LocalMoves, func(i, j int) bool { return plan.LocalMoves[i].To < plan.LocalMoves[j].To })
+	sort.SliceStable(plan.RemoteMoves, func(i, j int) bool { return plan.RemoteMoves[i].To < plan.RemoteMoves[j].To })
 	return plan
 }
 
@@ -317,9 +386,9 @@ func planMirrorFiles(plan *Plan, local []localEntry, remote map[string]*drive.No
 }
 
 // planTwoWayFiles brings remote changes down and local changes up.
-func planTwoWayFiles(plan *Plan, local []localEntry, remote map[string]*drive.Node, remoteByID map[string]*drive.Node, indexedIDs map[string]bool, idx *Index, o planOptions, localFiles, localDirs map[string]localEntry) {
+func planTwoWayFiles(plan *Plan, local []localEntry, remote map[string]*drive.Node, remoteByID map[string]*drive.Node, indexedIDs map[string]bool, idx *Index, o planOptions, localFiles, localDirs map[string]localEntry, renameTargets map[string]bool) {
 	for _, l := range local {
-		if l.Dir {
+		if l.Dir || renameTargets[l.Rel] {
 			continue
 		}
 		r := remote[l.Rel]
@@ -423,8 +492,11 @@ func planTwoWayFiles(plan *Plan, local []localEntry, remote map[string]*drive.No
 
 // planDeletions reconciles paths that exist in the index but no longer exist
 // locally. Remote deletions are covered by the local-side passes.
-func planDeletions(plan *Plan, remote map[string]*drive.Node, remoteByID map[string]*drive.Node, remotePathByID map[string]string, idx *Index, o planOptions, localFiles, localDirs map[string]localEntry) {
+func planDeletions(plan *Plan, remote map[string]*drive.Node, remoteByID map[string]*drive.Node, remotePathByID map[string]string, idx *Index, o planOptions, localFiles, localDirs map[string]localEntry, renames map[string]RemoteMove) {
 	for rel, e := range idx.Entries {
+		if _, movedRemote := renames[rel]; movedRemote {
+			continue
+		}
 		if unsafeRelPath(rel) {
 			// The remote walk refuses to list this name, so its absence from
 			// the listing proves nothing: forget the entry, never delete.
@@ -492,9 +564,16 @@ func resolveConflict(plan *Plan, policy Policy, l localEntry, r *drive.Node) {
 	case PreferRemote:
 		plan.Downloads = append(plan.Downloads, Item{Rel: l.Rel, Remote: r})
 	case KeepBoth:
+		// Settle the base path on the local version (uploaded as a revision)
+		// and keep the prior remote version once under copyRel on both sides.
+		// Run downloads copyRel first, uploads it as a new remote file, then
+		// uploads l.Rel as a revision, recording both in the index.
 		copyRel := conflictCopyPath(l.Rel, *plan)
+		plan.used[copyRel] = true
 		plan.Downloads = append(plan.Downloads, Item{Rel: copyRel, Remote: r, Copy: true})
-		// The report names the copy, so the UI can offer a side per conflict.
+		plan.Uploads = append(plan.Uploads, Item{Rel: copyRel, Copy: true})
+		plan.Revisions = append(plan.Revisions, Item{Rel: l.Rel, Size: l.Size, ModTime: l.ModTime, Remote: r, dependsOnCopy: copyRel})
+		// The report names the copy, so the UI can see where both versions went.
 		if n := len(plan.Conflicts); n > 0 {
 			plan.Conflicts[n-1].Copy = copyRel
 		}
@@ -503,7 +582,78 @@ func resolveConflict(plan *Plan, policy Policy, l localEntry, r *drive.Node) {
 	}
 }
 
-// conflictCopyPath returns a free path for a conflict copy of rel.
+// planLocalRenames pairs unambiguous local file renames with unchanged remote
+// nodes so Run can move the remote node instead of uploading and trashing it.
+// A pair is unambiguous only when exactly one removed index path and one added
+// local path share the same (size, mtime) fingerprint and nothing else changed
+// about the remote node. Ambiguous groups are left to normal planning.
+func planLocalRenames(plan *Plan, remote map[string]*drive.Node, remoteByID map[string]*drive.Node, remotePathByID map[string]string, idx *Index, o planOptions, localFiles, localDirs map[string]localEntry) (map[string]RemoteMove, map[string]bool) {
+	type fingerprint struct {
+		size  int64
+		mtime int64
+	}
+	removed := map[fingerprint][]string{}
+	for rel, e := range idx.Entries {
+		if e.Kind != KindFile || unsafeRelPath(rel) || o.skippedRemoteIDs[e.LinkID] {
+			continue
+		}
+		if _, stillLocal := localFiles[rel]; stillLocal {
+			continue
+		}
+		if _, stillLocal := localDirs[rel]; stillLocal {
+			continue
+		}
+		r, onRemote := remoteByID[e.LinkID]
+		if !onRemote || r.Type != drive.NodeTypeFile || remotePathByID[e.LinkID] != rel || remoteChanged(r, e) {
+			continue
+		}
+		key := fingerprint{size: e.Size, mtime: e.ModTime}
+		removed[key] = append(removed[key], rel)
+	}
+
+	added := map[fingerprint][]localEntry{}
+	for rel, l := range localFiles {
+		if _, known := idx.Entries[rel]; known || remote[rel] != nil || unsafeRelPath(rel) {
+			continue
+		}
+		dir, _ := splitRel(rel)
+		if dir != "" {
+			d, ok := remote[dir]
+			if !ok || d.Type != drive.NodeTypeFolder {
+				continue // target remote folder must already exist for Move
+			}
+		}
+		key := fingerprint{size: l.Size, mtime: l.ModTime}
+		added[key] = append(added[key], l)
+	}
+
+	renames := map[string]RemoteMove{}
+	targets := map[string]bool{}
+	for key, olds := range removed {
+		news := added[key]
+		if len(olds) != 1 || len(news) != 1 {
+			continue // ambiguous: fall back to upload + delete/retention
+		}
+		from := olds[0]
+		l := news[0]
+		oldDir, oldBase := splitRel(from)
+		newDir, newBase := splitRel(l.Rel)
+		if newDir != oldDir && !o.moveRemote {
+			continue
+		}
+		if newBase != oldBase && !o.renameRemote {
+			continue
+		}
+		r := remoteByID[idx.Entries[from].LinkID]
+		renames[from] = RemoteMove{From: from, To: l.Rel, Node: r, Size: l.Size, ModTime: l.ModTime}
+		targets[l.Rel] = true
+		plan.RemoteMoves = append(plan.RemoteMoves, renames[from])
+	}
+	return renames, targets
+}
+
+// conflictCopyPath returns a free path for a conflict copy of rel, avoiding
+// paths claimed by the scan, listing, index or plan.
 func conflictCopyPath(rel string, plan Plan) string {
 	dir, base := splitRel(rel)
 	ext := path.Ext(base)
@@ -518,8 +668,11 @@ func conflictCopyPath(rel string, plan Plan) string {
 	}
 }
 
-// usesPath reports whether the plan already targets rel.
+// usesPath reports whether rel is claimed by the tree, index, or plan.
 func (p Plan) usesPath(rel string) bool {
+	if p.used[rel] {
+		return true
+	}
 	for _, items := range [][]Item{p.Uploads, p.Revisions, p.Downloads} {
 		for _, it := range items {
 			if it.Rel == rel {

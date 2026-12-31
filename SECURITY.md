@@ -136,8 +136,12 @@ Out of scope by default:
 - Encrypted SQLite rows still expose non-encrypted column values: `user_id`,
   `kind`, `key`, `expires_at`, and `event_cursor` table entries. Event cursors
   and local `meta` state (such as `client_uid`) are stored unencrypted by design.
-  `Sync` invalidates cached entities with `PurgeEntitiesExceptKinds(userID, "meta")`
-  so event processing never deletes `client_uid`.
+  `Sync` invalidates cached entities with `PurgeEntitiesExceptKinds` excluding
+  `"meta"` so event processing never deletes `client_uid`. Ordinary incremental
+  events also exclude `"search-index"` so search cache rows age only by TTL;
+  `Refresh` or a `Truncated` event batch purges `search-index` along with other
+  non-`meta` entities. Cached search results are lightweight and callers must
+  `Resolve` nodes before acting on them.
 - `cache.Open` on a database recorded as encrypted, or `OpenWithKey` on an
   unencrypted database, returns an error at open time and leaves rows intact.
   Rows marked `gcm1:` encountered inside a legacy database also error without
@@ -254,7 +258,24 @@ guidelines in <https://github.com/ProtonDriveApps/sdk#usage-guidelines-for-perso
   for background shared volumes, with ~1s jitter and the next timer started only
   after the previous poll finishes. `Search` with a cold cache builds a search
   index by walking up to `SearchMaxFolders` (500) folders, and a cached search
-  index can go stale until TTL expiry or invalidation.
+  index can go stale until TTL expiry, `Refresh` or a `Truncated` event batch.
+- Sync destructive guards: `backup.Engine` refuses an empty local scan over a
+  populated index with `ErrEmptyScan` (`AllowEmptyScan` overrides). When
+  `DeleteRemote` or `DeleteLocal` is enabled, `Plan` and `Run` also refuse to
+  delete more than `MaxDeleteRatio` (default 0.5) of tracked files with
+  `ErrMassDeletion` (a `*MassDeletionError` carrying scope, deletion count,
+  tracked count and ratio), before writing or trashing anything; callers
+  override per run with `AllowMassDeletion` after user confirmation. In two-way
+  `KeepBoth` conflict resolution the prior remote version is downloaded and
+  verified locally to a collision-free conflict-copy path before the local
+  version is uploaded as a revision, so neither copy can silently overwrite
+  the only local or remote copy; both paths are indexed once uploaded.
+- Folder cycle guard: `drive.Client.Move` runs `ValidateMoveTarget` before
+  calling `move-multiple` and returns `ErrMoveCycle` for moving a folder into
+  itself or a descendant, or when ancestor metadata loops or exceeds 256
+  levels. Optional local-to-remote rename propagation in `backup` only moves
+  unchanged remote nodes matched by a unique size/mtime pair, and a failed
+  `Move` never trashes the old remote path.
 - Keep concurrency modest: `api.Config.MaxConcurrency` defaults to 15 in-flight
   HTTP requests (0 or negative selects the default), block network transfers on
   a `drive.Client` share a client-wide semaphore (`WithBlockConcurrency`, default

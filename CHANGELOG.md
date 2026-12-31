@@ -3,6 +3,35 @@
 All notable changes to the `hadron` Proton Drive library. The module is
 pre-1.0: the API may still change between minor versions.
 
+## Unreleased
+
+### Added
+
+- `backup.Options.MaxDeleteRatio` (default 0.5), `Options.AllowMassDeletion`,
+  `ErrMassDeletion` and `*MassDeletionError` guard planned remote and local
+  deletions in `Engine.Plan` and `Engine.Run` before any mutation. Added
+  `Plan.Summary()` and `PlanSummary` for preview summaries.
+- Optional local-to-remote rename propagation in two-way sync through
+  type-asserted `Move` and `Rename` methods on `Remote` (`Remote` interface
+  unchanged): `Plan.RemoteMoves` lists planned moves and `Result.Moved`
+  counts executed ones.
+- `drive.Client.ValidateMoveTarget` and `drive.ErrMoveCycle`: `Move` rejects
+  moving a folder into itself or a descendant (or cyclic/deep parent metadata
+  over 256 levels) with a typed error before calling `move-multiple`.
+
+### Fixed
+
+- Two-way `KeepBoth` no longer loops forever creating and re-uploading
+  conflict copies. Local stays at the base path and uploads as a revision,
+  the prior remote version downloads to a collision-free conflict path and
+  uploads once as a new remote file in the same run, and both are indexed.
+  The base revision waits for a verified local download of the copy; an
+  existing file on disk is never overwritten by a conflict copy.
+- Cached `Client.Sync` and `SyncChanges` keep cached `search-index` rows on
+  ordinary incremental volume events so search ages only by TTL instead of
+  re-walking up to 500 folders on each event. `Refresh` or `Truncated` still
+  purges them, and `"meta"` rows such as `client_uid` always survive.
+
 ## 0.10.0 — 2026-12-31
 
 ### Breaking changes

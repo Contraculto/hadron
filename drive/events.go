@@ -41,7 +41,10 @@ type SyncResult struct {
 // Sync polls the volume event stream and invalidates cached entity metadata
 // when changes are detected, returning whether callers should refresh views
 // via List. Local "meta" cache rows (such as client_uid) and event cursors are
-// preserved across invalidations. With an entity cache the cursor is persisted
+// preserved across invalidations. Ordinary incremental changes preserve the
+// cached search index until its TTL expires (or a manual BuildSearchIndex).
+// A server Refresh or truncated change list purges it along with other
+// non-meta entities; a stored empty (reset) cursor purges just the search index. With an entity cache the cursor is persisted
 // in the cache; cacheless clients keep a per-volume cursor in memory for this
 // Client's lifetime (first Sync establishes the baseline cursor from
 // events/latest and returns false).
@@ -122,6 +125,14 @@ func (c *Client) syncCached(ctx context.Context, volumeID string) (SyncResult, e
 	if !ok {
 		return SyncResult{}, c.cache.SetEventCursor(c.userID, volumeID, latest.EventID)
 	}
+	if cursor == "" {
+		// An explicitly reset empty cursor skips events from now to latest;
+		// drop the cached search index ("meta" and other rows stay).
+		if err := c.cache.PurgeEntitiesByKind(c.userID, searchIndexKind); err != nil {
+			return SyncResult{}, fmt.Errorf("purge search index on cursor reset: %w", err)
+		}
+		return SyncResult{}, c.cache.SetEventCursor(c.userID, volumeID, latest.EventID)
+	}
 	if cursor == latest.EventID {
 		return SyncResult{}, nil
 	}
@@ -130,10 +141,16 @@ func (c *Client) syncCached(ctx context.Context, volumeID string) (SyncResult, e
 	if err != nil {
 		return SyncResult{}, err
 	}
-	// Invalidate non-meta entities once per Sync call (never purging "meta"
-	// rows such as client_uid). Persist cursor even on fast-forward-only polls.
+	// Incremental events keep search-index rows so Search does not re-walk the
+	// tree on every change; callers using SyncChanges to resolve nodes do so
+	// before acting on them. Refresh or Truncated invalidates them too. Never
+	// purge "meta" rows such as client_uid. Persist cursor at the end.
 	if res.Changed {
-		if err := c.cache.PurgeEntitiesExceptKinds(c.userID, "meta"); err != nil {
+		exclude := []string{"meta", searchIndexKind}
+		if res.Refresh || res.Truncated {
+			exclude = []string{"meta"}
+		}
+		if err := c.cache.PurgeEntitiesExceptKinds(c.userID, exclude...); err != nil {
 			return SyncResult{}, fmt.Errorf("purge entities: %w", err)
 		}
 	}

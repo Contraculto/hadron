@@ -27,4 +27,7 @@ var (
 	// that was never Resolve'd, or a hand-built node. Operations that need
 	// keys fail with it instead of panicking.
 	ErrUnresolvedNode = errors.New("drive: node has no key material (unresolved)")
+	// ErrMoveCycle means a folder move would place a folder inside itself or
+	// one of its descendants (or its parent chain metadata is cyclic).
+	ErrMoveCycle = errors.New("drive: folder move would create a cycle")
 )

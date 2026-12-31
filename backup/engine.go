@@ -12,6 +12,29 @@
 // A JSON index records what both sides looked like after the last successful
 // sync, so runs after the first only transfer what changed.
 //
+// # Conflicts, deletion guards and remote renames
+//
+// In ModeTwoWay with KeepBoth (default), a conflict settles in one run: the
+// local file stays at the base path and uploads as a revision, while the
+// prior remote version downloads to a collision-free conflict path and
+// uploads once as a new remote file. Both paths are indexed. The base
+// revision uploads only after the conflict copy downloaded cleanly locally;
+// if the copy's upload fails, the complete local copy stays on disk and is
+// uploaded as an ordinary new file on the next run.
+//
+// When DeleteRemote or DeleteLocal is enabled, a plan deleting more than
+// MaxDeleteRatio (default 0.5) of tracked index files fails with
+// ErrMassDeletion (errors.As finds *MassDeletionError) before any mutation.
+// Set AllowMassDeletion to override after user confirmation, or raise
+// MaxDeleteRatio. AllowEmptyScan does not bypass this ratio guard, and the
+// ratio guard does not bypass ErrEmptyScan.
+//
+// Engine.Plan returns the plan without writing and Plan.Summary summarizes
+// its counts. Local renames propagate to remote Move and Rename only when
+// Remote implements those optional methods and a single removed/added pair
+// shares size and mtime with an unchanged remote node. Ambiguous matches or
+// Move/Rename failures never trash the old remote path.
+//
 // The engine performs no I/O of its own beyond the local tree and the index:
 // every Drive operation goes through the Remote interface, which *drive.Client
 // satisfies.
@@ -79,6 +102,32 @@ const (
 // to override.
 var ErrEmptyScan = errors.New("backup: local scan is empty but the index is not")
 
+// ErrMassDeletion is matched (via errors.Is) when a plan exceeds the
+// configured deletion-fraction guard. The returned error also unwraps to or
+// is a *MassDeletionError (reachable via errors.As) with the counts and ratio.
+var ErrMassDeletion = errors.New("backup: planned deletions exceed safety threshold")
+
+// DefaultMaxDeleteRatio is the default fraction of tracked files that a run
+// may delete locally or remotely before MaxDeleteRatio blocks it.
+const DefaultMaxDeleteRatio = 0.5
+
+// MassDeletionError reports one blocked deletion batch.
+type MassDeletionError struct {
+	Scope     string  // "remote" (DeleteRemote) or "local" (DeleteLocal)
+	Deletions int     // planned deletions in this batch
+	Tracked   int     // tracked files in the filtered index
+	Ratio     float64 // Deletions / Tracked
+	MaxRatio  float64 // threshold that was exceeded
+}
+
+func (e *MassDeletionError) Error() string {
+	return fmt.Sprintf("%s: %s scope would delete %d of %d tracked files (%.2f > max %.2f); set AllowMassDeletion or raise MaxDeleteRatio to proceed",
+		ErrMassDeletion, e.Scope, e.Deletions, e.Tracked, e.Ratio, e.MaxRatio)
+}
+
+// Unwrap allows errors.Is(err, ErrMassDeletion).
+func (e *MassDeletionError) Unwrap() error { return ErrMassDeletion }
+
 // Remote is the subset of *drive.Client the engine uses.
 type Remote interface {
 	List(ctx context.Context, parent *drive.Node) ([]*drive.Node, error)
@@ -117,6 +166,16 @@ type Options struct {
 	// populated index almost always means the local tree vanished (an
 	// unmounted drive, a wrong path). Partial deletions are unaffected.
 	AllowEmptyScan bool
+	// MaxDeleteRatio caps the fraction of tracked files (in the filtered index)
+	// that one plan may delete via DeleteRemote or DeleteLocal. The zero value
+	// uses DefaultMaxDeleteRatio (0.5). A value >= 1 or negative disables it.
+	// When exceeded, Plan and Run return an error matching ErrMassDeletion
+	// before performing any mutation.
+	MaxDeleteRatio float64
+	// AllowMassDeletion bypasses the MaxDeleteRatio guard for explicit,
+	// user-confirmed bulk deletions. ErrEmptyScan still applies unless
+	// AllowEmptyScan is also set.
+	AllowMassDeletion bool
 	// AllowMountChange rebinds the index to LocalRoot's current filesystem
 	// UUID and type instead of failing with ErrMountMismatch. Default false:
 	// once an index records mount_id, a different mount holds the run.
@@ -321,7 +380,6 @@ func (e *Engine) plan(ctx context.Context) (Plan, map[string]*drive.Node, error)
 			}
 		}
 	}
-	e.lastDropped = dropped
 	e.report(Progress{Phase: PhaseListing})
 	remote, skippedIDs, err := e.listRemote(ctx, filter)
 	if err != nil {
@@ -334,8 +392,108 @@ func (e *Engine) plan(ctx context.Context) (Plan, map[string]*drive.Node, error)
 		deleteLocal:      e.opts.DeleteLocal,
 		force:            e.opts.Force,
 		skippedRemoteIDs: skippedIDs,
+		moveRemote:       supportsRemoteMove(e.remote),
+		renameRemote:     supportsRemoteRename(e.remote),
 	})
+	if err := e.checkMassDeletion(plan, view); err != nil {
+		return Plan{}, nil, err
+	}
+	e.lastDropped = dropped
 	return plan, remote, nil
+}
+
+// maxDeleteRatio resolves the effective deletion-fraction threshold.
+func (e *Engine) maxDeleteRatio() float64 {
+	if e.opts.MaxDeleteRatio == 0 {
+		return DefaultMaxDeleteRatio
+	}
+	return e.opts.MaxDeleteRatio
+}
+
+// checkMassDeletion enforces MaxDeleteRatio on planned remote and local file
+// deletions before any mutation runs. ErrEmptyScan was already checked on the
+// scan side; this guard also covers non-empty scans that delete most files.
+func (e *Engine) checkMassDeletion(plan Plan, view *Index) error {
+	if e.opts.AllowMassDeletion {
+		return nil
+	}
+	maxRatio := e.maxDeleteRatio()
+	if maxRatio >= 1 || maxRatio <= 0 {
+		return nil
+	}
+	tracked := 0
+	for _, ent := range view.Entries {
+		if ent.Kind != KindDir {
+			tracked++
+		}
+	}
+	if tracked == 0 {
+		return nil
+	}
+	var errs []error
+	if e.opts.DeleteRemote && len(plan.Deletes) > 0 {
+		ratio := float64(len(plan.Deletes)) / float64(tracked)
+		if ratio > maxRatio {
+			errs = append(errs, &MassDeletionError{
+				Scope: "remote", Deletions: len(plan.Deletes), Tracked: tracked,
+				Ratio: ratio, MaxRatio: maxRatio,
+			})
+		}
+	}
+	if e.opts.DeleteLocal && len(plan.LocalDeletes) > 0 {
+		ratio := float64(len(plan.LocalDeletes)) / float64(tracked)
+		if ratio > maxRatio {
+			errs = append(errs, &MassDeletionError{
+				Scope: "local", Deletions: len(plan.LocalDeletes), Tracked: tracked,
+				Ratio: ratio, MaxRatio: maxRatio,
+			})
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// remoteNodeMover is the signature of (*drive.Client).Move. Remote mocks or
+// wrappers that already expose Move satisfy it without joining Remote.
+type remoteNodeMover interface {
+	Move(ctx context.Context, n, newParent *drive.Node) (*drive.Node, error)
+}
+
+// remoteBatchMover is an alternative batch-shaped optional Move interface.
+type remoteBatchMover interface {
+	Move(ctx context.Context, nodes []*drive.Node, target *drive.Node) error
+}
+
+func supportsRemoteMove(r Remote) bool {
+	if _, ok := r.(remoteNodeMover); ok {
+		return true
+	}
+	_, ok := r.(remoteBatchMover)
+	return ok
+}
+
+// remoteNodeRenamer matches (*drive.Client).Rename as an optional capability.
+type remoteNodeRenamer interface {
+	Rename(ctx context.Context, n *drive.Node, newName string) (*drive.Node, error)
+}
+
+func supportsRemoteRename(r Remote) bool {
+	_, ok := r.(remoteNodeRenamer)
+	return ok
+}
+
+func callRemoteMove(ctx context.Context, r Remote, n, target *drive.Node) (*drive.Node, error) {
+	if m, ok := r.(remoteNodeMover); ok {
+		return m.Move(ctx, n, target)
+	}
+	if m, ok := r.(remoteBatchMover); ok {
+		if err := m.Move(ctx, []*drive.Node{n}, target); err != nil {
+			return nil, err
+		}
+		cp := *n
+		cp.ParentLinkID = target.LinkID
+		return &cp, nil
+	}
+	return nil, errors.New("backup: remote does not support Move")
 }
 
 // newFilter builds the path filter shared by planning and metadata refresh,
@@ -767,8 +925,80 @@ func (e *Engine) Run(ctx context.Context) (Result, error) {
 		advance()
 	}
 
-	// 4. Downloads (two-way only).
-	for _, it := range plan.Downloads {
+	// 3b. Unambiguous local renames move/rename the existing remote node
+	//     (optional capabilities, never trash the source on failure).
+	remoteMutated := res.Folders > 0
+	for _, rm := range plan.RemoteMoves {
+		if err := ctx.Err(); err != nil {
+			return res, e.abort(err)
+		}
+		report(rm.To)
+		fromDir, _ := splitRel(rm.From)
+		toDir, toBase := splitRel(rm.To)
+		cur := rm.Node
+		stepOK := true
+		if toDir != fromDir {
+			parent := dirs[toDir]
+			if parent == nil {
+				if !fail(rm.From, fmt.Errorf("remote parent folder %q was not found", toDir)) {
+					return res, e.abort(context.Canceled)
+				}
+				advance()
+				continue
+			}
+			node, err := callRemoteMove(ctx, e.remote, cur, parent)
+			if err != nil || node == nil {
+				if err == nil {
+					err = errors.New("remote Move returned a nil node")
+				}
+				if !fail(rm.From, err) {
+					return res, e.abort(err)
+				}
+				advance()
+				stepOK = false
+			} else {
+				cur = node
+				remoteMutated = true
+			}
+		}
+		if stepOK && cur.Name != toBase {
+			renamer, ok := e.remote.(remoteNodeRenamer)
+			if !ok {
+				if !fail(rm.From, errors.New("remote does not support Rename")) {
+					return res, e.abort(context.Canceled)
+				}
+				advance()
+				continue
+			}
+			node, err := renamer.Rename(ctx, cur, toBase)
+			if err != nil || node == nil {
+				if err == nil {
+					err = errors.New("remote Rename returned a nil node")
+				}
+				if !fail(rm.From, err) {
+					return res, e.abort(err)
+				}
+				advance()
+				continue
+			}
+			cur = node
+			remoteMutated = true
+		}
+		if !stepOK {
+			continue
+		}
+		e.idx.Delete(rm.From)
+		e.idx.Set(rm.To, entryForNode(cur, rm.Size, rm.ModTime))
+		res.Moved++
+		advance()
+	}
+
+	// 4. Downloads (two-way only). Conflict copies are downloaded to their
+	//    conflict path without adopting the source node's index identity;
+	//    their size/mtime are recorded for the matching upload below.
+	copyMeta := map[string]struct{ size, modTime int64 }{}
+	for i := range plan.Downloads {
+		it := &plan.Downloads[i]
 		if err := ctx.Err(); err != nil {
 			return res, e.abort(err)
 		}
@@ -776,6 +1006,40 @@ func (e *Engine) Run(ctx context.Context) (Result, error) {
 		if it.Remote == nil {
 			advance()
 			continue
+		}
+		if it.Copy {
+			// Never overwrite a file that appeared on disk since the scan
+			// (including symlinks or non-regular files skipped by scanLocal).
+			oldCopy := it.Rel
+			candidate, err := e.freeConflictCopyPath(it.Rel, &plan)
+			if err != nil {
+				if !fail(oldCopy, err) {
+					return res, e.abort(err)
+				}
+				advance()
+				continue
+			}
+			if candidate != oldCopy {
+				it.Rel = candidate
+				for u := range plan.Uploads {
+					if plan.Uploads[u].Copy && plan.Uploads[u].Rel == oldCopy {
+						plan.Uploads[u].Rel = candidate
+					}
+				}
+				for rv := range plan.Revisions {
+					if plan.Revisions[rv].dependsOnCopy == oldCopy {
+						plan.Revisions[rv].dependsOnCopy = candidate
+					}
+				}
+				for ci := range plan.Conflicts {
+					if plan.Conflicts[ci].Copy == oldCopy {
+						plan.Conflicts[ci].Copy = candidate
+						if ci < len(res.Conflicts) {
+							res.Conflicts[ci].Copy = candidate
+						}
+					}
+				}
+			}
 		}
 		base := bytesDone
 		prog := func(d, _ int64) { bytesDone = base + d; report(it.Rel) }
@@ -788,9 +1052,9 @@ func (e *Engine) Run(ctx context.Context) (Result, error) {
 			continue
 		}
 		if !it.Copy {
-			// Conflict copies are new local files: the next run uploads them,
-			// so they must not inherit the remote node's identity.
 			e.idx.Set(it.Rel, entryForNode(it.Remote, size, modTime))
+		} else {
+			copyMeta[it.Rel] = struct{ size, modTime int64 }{size: size, modTime: modTime}
 		}
 		res.Downloaded++
 		res.Bytes += size
@@ -939,15 +1203,41 @@ func (e *Engine) Run(ctx context.Context) (Result, error) {
 		return uploaded, revised, bytes, fatal
 	}
 
-	// 6. New files.
-	uploaded, _, _, uerr := runUploadPhase(plan.Uploads, false)
+	// 6. New files. Conflict-copy uploads run only after their download
+	//    succeeded, with the downloaded size and mtime so the index entry
+	//    matches the local file on the next run. If a copy upload fails, the
+	//    complete local copy stays on disk (unindexed) and is uploaded as an
+	//    ordinary new local file on the next run.
+	uploadItems := make([]Item, 0, len(plan.Uploads))
+	for _, u := range plan.Uploads {
+		if u.Copy {
+			m, ok := copyMeta[u.Rel]
+			if !ok {
+				continue
+			}
+			u.Size, u.ModTime = m.size, m.modTime
+		}
+		uploadItems = append(uploadItems, u)
+	}
+	uploaded, _, _, uerr := runUploadPhase(uploadItems, false)
 	res.Uploaded += uploaded
 	if uerr != nil {
 		return res, e.abort(uerr)
 	}
 
 	// 7. Changed files, as new revisions: version history keeps the old content.
-	_, revised, _, rerr := runUploadPhase(plan.Revisions, true)
+	// A KeepBoth base revision runs only once its prior remote version has been
+	// downloaded and verified locally (copyMeta), never before.
+	revisionItems := make([]Item, 0, len(plan.Revisions))
+	for _, rv := range plan.Revisions {
+		if rv.dependsOnCopy != "" {
+			if _, ok := copyMeta[rv.dependsOnCopy]; !ok {
+				continue
+			}
+		}
+		revisionItems = append(revisionItems, rv)
+	}
+	_, revised, _, rerr := runUploadPhase(revisionItems, true)
 	res.Revised += revised
 	if rerr != nil {
 		return res, e.abort(rerr)
@@ -980,7 +1270,7 @@ func (e *Engine) Run(ctx context.Context) (Result, error) {
 	// in a listing; refresh them so the next plan sees an unchanged remote side.
 	// A run that did not change the remote already has fresh metadata from the
 	// planning listing, so skip the second full walk.
-	if res.Folders+res.Uploaded+res.Revised+res.Deleted > 0 {
+	if remoteMutated || res.Uploaded+res.Revised+res.Deleted > 0 {
 		if err := e.refreshRemoteMeta(ctx); err != nil {
 			if fatal := e.fatalErr(ctx, err); fatal != nil {
 				return res, e.abort(err)
@@ -1065,6 +1355,41 @@ func (e *Engine) upload(ctx context.Context, it Item, parent *drive.Node, name s
 		return e.remote.UploadRevision(ctx, existing, f, opts...)
 	}
 	return e.remote.Upload(ctx, parent, name, f, opts...)
+}
+
+// freeConflictCopyPath returns a conflict-copy path for rel that is not used
+// by the plan, index, scan or listing and does not exist on disk (via Lstat),
+// reserving it in plan.used.
+func (e *Engine) freeConflictCopyPath(rel string, plan *Plan) (string, error) {
+	dst, err := e.localPath(rel)
+	if err != nil {
+		return "", err
+	}
+	if _, err := os.Lstat(dst); os.IsNotExist(err) {
+		plan.used[rel] = true
+		return rel, nil
+	} else if err != nil {
+		return "", err
+	}
+	dir, base := splitRel(rel)
+	ext := path.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	for i := 2; ; i++ {
+		candidate := joinRel(dir, fmt.Sprintf("%s-%d%s", stem, i, ext))
+		if plan.used[candidate] || plan.usesPath(candidate) {
+			continue
+		}
+		cdst, err := e.localPath(candidate)
+		if err != nil {
+			return "", err
+		}
+		if _, err := os.Lstat(cdst); os.IsNotExist(err) {
+			plan.used[candidate] = true
+			return candidate, nil
+		} else if err != nil {
+			return "", err
+		}
+	}
 }
 
 // downloadFile writes a remote file to rel atomically (temp file + rename) and

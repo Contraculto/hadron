@@ -82,6 +82,70 @@ func (c *Client) Rename(ctx context.Context, n *Node, newName string) (*Node, er
 	return n, nil
 }
 
+const maxMoveParentDepth = 256
+
+// ValidateMoveTarget reports with ErrMoveCycle when moving folder n into
+// newParent would place it inside itself or one of its descendants, without
+// making any write calls. Moving a non-folder file can never create a cycle.
+// For folder moves other than self, newParent's ancestor chain is walked via
+// link metadata up to maxMoveParentDepth links; cyclic parent metadata is
+// rejected as ErrMoveCycle and metadata fetch failures are returned so a move
+// never proceeds blind. Moving a node into its current parent is allowed (it
+// keeps the existing Move behavior).
+func (c *Client) ValidateMoveTarget(ctx context.Context, n, newParent *Node) error {
+	if n == nil {
+		return fmt.Errorf("%w: move needs a node", ErrUnresolvedNode)
+	}
+	if newParent == nil || newParent.Type != NodeTypeFolder {
+		return fmt.Errorf("%w: move target is not a folder", ErrNotAFolder)
+	}
+	if n.LinkID == "" {
+		return fmt.Errorf("%w: move node has no link ID", ErrUnresolvedNode)
+	}
+	if newParent.LinkID == n.LinkID || (newParent.link != nil && newParent.link.LinkID == n.LinkID) {
+		return fmt.Errorf("%w: node %s into itself", ErrMoveCycle, n.LinkID)
+	}
+	if n.Type != NodeTypeFolder {
+		return nil
+	}
+	curID := newParent.ParentLinkID
+	if curID == "" && newParent.link != nil {
+		curID = newParent.link.ParentLinkID
+	}
+	if curID == "" {
+		return nil // target is at the top of the volume
+	}
+	volumeID := newParent.VolumeID
+	if volumeID == "" {
+		volumeID = n.VolumeID
+	}
+	seen := map[string]bool{newParent.LinkID: true}
+	for depth := 0; curID != ""; depth++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if curID == n.LinkID {
+			return fmt.Errorf("%w: target %s is inside folder %s", ErrMoveCycle, newParent.LinkID, n.LinkID)
+		}
+		if seen[curID] {
+			return fmt.Errorf("%w: parent chain loops at %s", ErrMoveCycle, curID)
+		}
+		if depth >= maxMoveParentDepth {
+			return fmt.Errorf("%w: parent chain deeper than %d", ErrMoveCycle, maxMoveParentDepth)
+		}
+		seen[curID] = true
+		link, err := c.getLink(ctx, volumeID, curID)
+		if err != nil {
+			return fmt.Errorf("validate move target parent %s: %w", curID, err)
+		}
+		if link.LinkID == n.LinkID {
+			return fmt.Errorf("%w: target %s has ancestor %s", ErrMoveCycle, newParent.LinkID, n.LinkID)
+		}
+		curID = link.ParentLinkID
+	}
+	return nil
+}
+
 // Move re-parents a user-owned file or folder via the non-deprecated batch
 // route PUT /drive/volumes/{volumeID}/links/move-multiple. Both the Name and
 // NodePassphrase reuse their original session keys (required by Proton because
@@ -118,6 +182,9 @@ func (c *Client) Move(ctx context.Context, n, newParent *Node) (*Node, error) {
 	addrKR := c.signingKeyring()
 	if addrKR == nil {
 		return nil, fmt.Errorf("%w: no signing address keyring", ErrCryptoVerification)
+	}
+	if err := c.ValidateMoveTarget(ctx, n, newParent); err != nil {
+		return nil, err
 	}
 
 	nameSk, err := n.parentKR.SessionKeyFromArmored(n.link.Name)

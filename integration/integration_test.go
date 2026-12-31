@@ -840,8 +840,57 @@ func TestTwoWaySlice(t *testing.T) {
 	if len(copies) != 1 {
 		t.Fatalf("conflict copies = %v", copies)
 	}
+	copyRel := "docs/" + copies[0]
 	if got := readFile(t, filepath.Join(local, "docs", copies[0])); got != "remote wins?" {
 		t.Fatalf("conflict copy = %q", got)
+	}
+
+	// 7. Follow-up passes before resolving further must be steady: no extra
+	//    conflicts, no new conflict copies, and no repeat uploads.
+	for pass := 1; pass <= 3; pass++ {
+		followUp, err := newEngine().Run(ctx)
+		if err != nil {
+			t.Fatalf("post-conflict pass %d: %v", pass, err)
+		}
+		if followUp.Pending() != 0 || len(followUp.Conflicts) != 0 || len(followUp.Failed) != 0 {
+			t.Fatalf("post-conflict pass %d not steady = %+v", pass, followUp)
+		}
+	}
+	afterEntries, err := os.ReadDir(filepath.Join(local, "docs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterCopies := 0
+	for _, e := range afterEntries {
+		if strings.Contains(e.Name(), "(conflict ") {
+			afterCopies++
+		}
+	}
+	if afterCopies != 1 {
+		t.Fatalf("post-conflict local conflict copies = %d, want 1", afterCopies)
+	}
+	remoteDocs, err := cli.List(ctx, docs)
+	if err != nil {
+		t.Fatalf("list docs after conflict: %v", err)
+	}
+	readRemote := func(n *drive.Node) string {
+		t.Helper()
+		rc, err := cli.Download(ctx, n)
+		if err != nil {
+			t.Fatalf("download remote %s: %v", n.Name, err)
+		}
+		defer func() { _ = rc.Close() }()
+		b, err := io.ReadAll(rc)
+		if err != nil {
+			t.Fatalf("read remote %s: %v", n.Name, err)
+		}
+		return string(b)
+	}
+	if got := readRemote(findChild(t, remoteDocs, "local.txt", drive.NodeTypeFile)); got != "local wins?" {
+		t.Fatalf("remote base after KeepBoth = %q, want local wins?", got)
+	}
+	if got := readRemote(findChild(t, remoteDocs, filepath.Base(copyRel), drive.NodeTypeFile)); got != "remote wins?" {
+		t.Fatalf("remote conflict copy = %q, want remote wins?", got)
 	}
 }
 

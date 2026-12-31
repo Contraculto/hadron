@@ -76,6 +76,7 @@ func TestRunEmptyScanProceedsWithAllowEmptyScan(t *testing.T) {
 	res, err := newTestEngine(t, fr, local, statePath, func(o *Options) {
 		o.DeleteRemote = true
 		o.AllowEmptyScan = true
+		o.AllowMassDeletion = true
 	}).Run(context.Background())
 	if err != nil {
 		t.Fatalf("Run: %v", err)

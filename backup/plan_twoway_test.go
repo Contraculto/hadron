@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"sort"
 	"strings"
 	"testing"
 
@@ -75,6 +76,7 @@ func TestTwoWayPlan(t *testing.T) {
 			idx:           map[string]Entry{"a.txt": {Kind: KindFile, LinkID: "f1", Size: 5, ModTime: mt, RemoteSize: 5, RemoteRev: "r1"}},
 			policy:        KeepBoth,
 			wantConflicts: []string{"a.txt"},
+			wantRevisions: []string{"a.txt"},
 		},
 		{
 			name:  "both changed prefers remote when asked",
@@ -166,14 +168,13 @@ func TestTwoWayPlan(t *testing.T) {
 			wantForget:    []string{"a.txt"},
 		},
 		{
-			name:  "independent files at the same path keep both",
-			local: []localEntry{localFile("a.txt", 7, mt)},
-			remote: map[string]*drive.Node{
-				"a.txt": remoteFile("f1", "a.txt", 5, "r1"),
-			},
+			name:          "independent files at the same path keep both",
+			local:         []localEntry{localFile("a.txt", 7, mt)},
+			remote:        map[string]*drive.Node{"a.txt": remoteFile("f1", "a.txt", 5, "r1")},
 			idx:           map[string]Entry{},
 			policy:        KeepBoth,
 			wantConflicts: []string{"a.txt"},
+			wantRevisions: []string{"a.txt"},
 		},
 		{
 			name:  "unchanged file on both sides stays put",
@@ -191,8 +192,17 @@ func TestTwoWayPlan(t *testing.T) {
 			idx := &Index{Entries: tc.idx}
 			plan := buildPlan(tc.local, tc.remote, idx, plannerTwoWay(tc.policy, tc.deleteRemote, tc.deleteLocal))
 
-			if got := itemRels(plan.Uploads); !equalStrings(got, tc.wantUploads) {
-				t.Errorf("uploads = %v, want %v", got, tc.wantUploads)
+			wantUploads := tc.wantUploads
+			if tc.policy == KeepBoth {
+				for _, u := range plan.Uploads {
+					if u.Copy && strings.Contains(u.Rel, "(conflict ") {
+						wantUploads = append(append([]string(nil), wantUploads...), u.Rel)
+					}
+				}
+				sort.Strings(wantUploads)
+			}
+			if got := itemRels(plan.Uploads); !equalStrings(got, wantUploads) {
+				t.Errorf("uploads = %v, want %v", got, wantUploads)
 			}
 			if got := itemRels(plan.Revisions); !equalStrings(got, tc.wantRevisions) {
 				t.Errorf("revisions = %v, want %v", got, tc.wantRevisions)
@@ -297,8 +307,8 @@ func TestForcedConflictPolicyPerPath(t *testing.T) {
 	o := plannerTwoWay(KeepBoth, false, false)
 	o.force = map[string]Policy{"a.txt": LocalWins}
 	plan := buildPlan(local, remote, &Index{Entries: idx}, o)
-	if got := itemRels(plan.Revisions); !equalStrings(got, []string{"a.txt"}) {
-		t.Fatalf("revisions = %v, want only a.txt", got)
+	if got := itemRels(plan.Revisions); !equalStrings(got, []string{"a.txt", "b.txt"}) {
+		t.Fatalf("revisions = %v, want a.txt (forced local) and b.txt (KeepBoth base settles on local)", got)
 	}
 	var copies []string
 	for _, d := range plan.Downloads {
@@ -340,6 +350,12 @@ func TestConflictReportsTheCopyPath(t *testing.T) {
 	}
 	if len(plan.Downloads) != 1 || plan.Downloads[0].Rel != c.Copy || !plan.Downloads[0].Copy {
 		t.Fatalf("downloads = %+v, copy = %q", plan.Downloads, c.Copy)
+	}
+	if len(plan.Revisions) != 1 || plan.Revisions[0].Rel != "a.txt" {
+		t.Fatalf("revisions = %+v, want base a.txt uploaded as revision", plan.Revisions)
+	}
+	if len(plan.Uploads) != 1 || plan.Uploads[0].Rel != c.Copy || !plan.Uploads[0].Copy {
+		t.Fatalf("uploads = %+v, want conflict copy upload %q", plan.Uploads, c.Copy)
 	}
 	if !strings.HasPrefix(c.Copy, "a (conflict ") || !strings.HasSuffix(c.Copy, ").txt") {
 		t.Fatalf("copy path = %q", c.Copy)

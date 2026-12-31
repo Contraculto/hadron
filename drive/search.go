@@ -38,10 +38,11 @@ type SearchIndexEntry struct {
 // traversal. A cold index build walks the whole tree (bounded by
 // SearchMaxFolders) and can be expensive on large drives. When a cache is
 // configured a complete tree index is persisted (encrypted, like every other
-// cached entity) and reused until its TTL expires or it is purged by Sync when
-// Sync observes changes; a cached index can otherwise be stale because nothing
-// syncs events automatically. Call BuildSearchIndex to force a fresh walk, or
-// Sync to pull pending volume events.
+// cached entity) and reused until its TTL expires, or until Sync observes a
+// server Refresh or a truncated event set. Ordinary incremental Sync events do
+// not purge it, so results can be slightly stale between TTL or Refresh:
+// Resolve and verify nodes before acting on them. Call BuildSearchIndex to
+// force a fresh walk.
 //
 // The returned nodes are lightweight — IDs, names, and sizes only, no key
 // material. Pass one through Resolve before using it with List, Download, or

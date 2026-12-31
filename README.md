@@ -36,7 +36,7 @@ Packages at the module root `github.com/Contraculto/hadron`:
 - `session`: per-application OS keyring store, encrypted cache setup,
   login/bootstrap/open, and full logout cleanup.
 - `backup`: local/Drive sync engine (one-way mirror and two-way modes, conflict
-  policies, include/exclude filters, mount and empty-scan guards).
+  policies, include/exclude filters, mount, empty-scan and mass-deletion guards).
 
 ## Known limits
 
@@ -53,19 +53,35 @@ Packages at the module root `github.com/Contraculto/hadron`:
 - `List` never caches folder child lists. Every call pages child IDs and fetches
   link metadata from Proton, so schedule `List` calls deliberately. `Search`
   builds a breadth-first index by walking up to `SearchMaxFolders` (500)
-  folders when no cached index is available, and cached search indexes can go
-  stale until their TTL expires or `Sync` invalidates cached entities.
+  folders when no cached index is available. Cached search indexes age until
+  their TTL expires or `Sync` observes `Refresh` or a `Truncated` change batch;
+  ordinary incremental events keep the cached index. Search results are
+  lightweight and callers `Resolve` nodes before content operations.
 - `Move` uses `PUT /drive/volumes/{volumeID}/links/move-multiple` (batch of one)
   and reuses the link's name and passphrase session keys, as Proton requires for
-  links referenced by shares. `Upload` creates v1.5 AEAD files by default, and
+  links referenced by shares. Before calling the API, `Move` checks folder
+  targets with `ValidateMoveTarget` and refuses moving a folder into itself or
+  a descendant with `drive.ErrMoveCycle` (parent chain cap 256). `Upload` creates v1.5 AEAD files by default, and
   `UploadRevision` reuses the file's existing content session key and
   `ContentKeyPacket` so AEAD files get SEIPDv2 blocks and legacy v1 files get
   SEIPDv1 blocks. Per-block `EncSignature` is sent on upload for compatibility
   with existing revision metadata and is ignored on download by default (see
   Download integrity below).
-- Two-way sync moves local files when a remote node is renamed. A local rename
-  is planned as a new upload at the new path, plus optional trash or retention
-  of the old remote file. Version history does not transfer to the new upload.
+- Two-way sync moves local files when a remote node is renamed. For local
+  renames, `backup` type-asserts optional `Move` and `Rename` methods on the
+  `Remote` (`*drive.Client` has both) and moves or renames the existing remote
+  node when a single removed index path and single added local path share size
+  and mtime and the remote node is unchanged. Ambiguous cases fall back to a
+  new upload at the new path plus optional trash or retention of the old
+  remote file. `Engine.Plan` previews plans without writing, and with
+  `DeleteRemote` or `DeleteLocal` enabled the default `MaxDeleteRatio` (0.5)
+  refuses plans deleting more than half of tracked files with `ErrMassDeletion`
+  unless `AllowMassDeletion` or a higher threshold is set.
+- In two-way sync `KeepBoth` (the default policy) settles a conflict in one
+  run: the local version stays at the base path and uploads as a revision, the
+  prior remote version is downloaded to `name (conflict ...)`, uploaded once
+  as a new remote file and both paths are recorded in the index. Subsequent
+  runs find no remaining conflict from that pair and transfer nothing.
 - `Upload` encrypts blocks before uploading them and self-verifies each block by
   decrypting it once before upload (one encryption retry on mismatch, then an
   error). Above a 32 MiB in-memory budget, encrypted blocks spill to a temporary
@@ -209,8 +225,9 @@ C# `v0.38.0`):
   `api.Config.OnRequirements`: a callback invoked once per response carrying
   either header with a `Requirements` value (`DriveHeader`, `PlatformHeader`,
   `FeatureMasks`, `RequiredVersion`, `SuggestedVersion`), called outside client
-  locks. Log or surface `RequiredVersion` in your app so a server-side rollout
-  becomes visible immediately.
+  locks. `session.Store.OnRequirements` forwards the same hook through both
+  `Store.Login` and `Store.Bootstrap`. Log or surface `RequiredVersion` in your
+  app so a server-side rollout becomes visible immediately.
 - **Features official SDK has that Hadron leaves out.** Official SDK includes
   non-main shares and sharing metadata, public links, Photos/albums, file copy,
   cross-volume events and experimental search modules. Hadron trades that
@@ -234,7 +251,7 @@ release line. The project was formerly developed privately as `proton-backup`
 (module `contraculto.com/proton-backup`). Pre-rename tags are not published on
 Hadron and do not satisfy imports of the GitHub module path.
 
-Once the public repository and v0.10.0 tag are published:
+Install the v0.10.0 release:
 
 ```bash
 go get github.com/Contraculto/hadron@v0.10.0
@@ -316,6 +333,8 @@ Lifecycle rules:
   from under each other even though in-process rotation on a shared
   `*auth.Session` is serialized. `Store.OnPersistError` receives errors when a
   background token refresh succeeds in memory but saving it fails.
+  `Store.OnRequirements` (optional) surfaces Proton's requirement response
+  headers during Login and Bootstrap without exposing the raw api client.
 - `Store.Logout(ctx)` attempts server-side session revocation (`DELETE /auth/v4`,
   refreshing once on a 401 first), removes stored session tokens, mailbox
   password, email and cache key, and deletes cache database files. Local cleanup
@@ -398,16 +417,22 @@ Lifecycle rules:
   with `RewrapArmoredData` (new PKESK, unchanged original SEIPD data packet),
   `OriginalHash`, `Hash`, `ContentHash: null`, and top-level `NameSignatureEmail`;
   per-link `Responses[].Response.Code` values are checked.
-- `Client.Sync(ctx, volumeID)` polls volume events and returns `(changed bool,
-  err error)`. Cached clients persist the event cursor in `cache` and purge
-  non-`meta` entity rows on invalidation so `client_uid` survives. Cacheless
-  clients keep an in-memory cursor on the `Client` and fetch a baseline from
-  `events/latest` on the first call. `Sync` breaks paging immediately on
-  `Refresh` (updating cursor and returning `changed = true`), fast-forwards
-  cursor on empty event pages and stops on non-advancing `More` chains. On
-  `ErrVolumeLost`, stop polling that volume ID. `Sync` does not walk folders or
-  return per-node diffs; call `List` to refresh affected folder views when
-  `changed` is true.
+- `Client.SyncChanges(ctx, volumeID)` polls volume events and returns a
+  `SyncResult` with `Changed`, `Refresh`, `EventCount`, `Truncated` and the
+  unique changed links (`Changes []SyncChange{EventType, LinkID, ParentLinkID,
+  Trashed, Shared}`, capped at 1000; `Truncated` tells callers to treat the batch
+  as a full refresh). `Client.Sync` remains as the boolean wrapper. Cached
+  clients persist the event cursor in `cache` and purge non-`meta` entity rows
+  on invalidation so `client_uid` survives, except on ordinary incremental
+  changes where `search-index` rows are also kept until TTL expiry (`Refresh`
+  or `Truncated` purges them). Cacheless clients keep an in-memory
+  cursor on the `Client` and fetch a baseline from `events/latest` on the first
+  call. `SyncChanges` breaks paging immediately on `Refresh` (updating cursor and
+  returning `Changed = true`, `Refresh = true`), fast-forwards cursor on empty
+  event pages and stops on non-advancing `More` chains. On `ErrVolumeLost`, stop
+  polling that volume ID. `SyncChanges` does not walk folders; use the changed
+  parent/link IDs to refresh only affected folder views, and call `List` for
+  folders that need metadata.
 - After an access token refresh, Proton omits the `locked` scope from the new
   session. `/core/v4/keys/salts` then returns scope error 9101. `drive.New` falls
   back to previously cached key salts only when opened with `drive.WithCache`;
