@@ -100,9 +100,14 @@ type Conflict struct {
 	Rel    string
 	Reason string
 	// Copy is the relative path of the conflict copy written next to the local
-	// file (KeepBoth only). The remote content lands there while the local file
-	// is left alone; the UI shows both so the user can pick a side.
+	// file when KeepBoth preserved both versions. Copy is populated in the
+	// run report so callers can tell the user where the other version went.
 	Copy string
+	// Resolved is true when the plan's chosen policy already schedules a
+	// resolving transfer (KeepBoth copy + base revision, LocalWins revision
+	// or PreferRemote download). False means caller review is still needed
+	// (for example a file/folder collision or a no-op policy choice).
+	Resolved bool
 }
 
 // Plan is the diff between the local tree, the remote tree, and the index.
@@ -364,6 +369,7 @@ func planMirrorFiles(plan *Plan, local []localEntry, remote map[string]*drive.No
 			})
 			if o.policyFor(l.Rel) == LocalWins {
 				plan.Revisions = append(plan.Revisions, Item{Rel: l.Rel, Size: l.Size, ModTime: l.ModTime, Remote: r})
+				plan.Conflicts[len(plan.Conflicts)-1].Resolved = true
 			}
 			continue
 		}
@@ -380,6 +386,7 @@ func planMirrorFiles(plan *Plan, local []localEntry, remote map[string]*drive.No
 			plan.Conflicts = append(plan.Conflicts, Conflict{Rel: l.Rel, Reason: reason})
 			if o.policyFor(l.Rel) == LocalWins {
 				plan.Revisions = append(plan.Revisions, Item{Rel: l.Rel, Size: l.Size, ModTime: l.ModTime, Remote: r})
+				plan.Conflicts[len(plan.Conflicts)-1].Resolved = true
 			}
 		}
 	}
@@ -558,27 +565,29 @@ func planDeletions(plan *Plan, remote map[string]*drive.Node, remoteByID map[str
 // resolveConflict applies the configured policy to a conflict that already has
 // a Conflict entry in the plan.
 func resolveConflict(plan *Plan, policy Policy, l localEntry, r *drive.Node) {
+	if len(plan.Conflicts) == 0 {
+		return
+	}
+	last := &plan.Conflicts[len(plan.Conflicts)-1]
 	switch policy {
 	case LocalWins:
 		plan.Revisions = append(plan.Revisions, Item{Rel: l.Rel, Size: l.Size, ModTime: l.ModTime, Remote: r})
+		last.Resolved = true
 	case PreferRemote:
 		plan.Downloads = append(plan.Downloads, Item{Rel: l.Rel, Remote: r})
+		last.Resolved = true
 	case KeepBoth:
 		// Settle the base path on the local version (uploaded as a revision)
 		// and keep the prior remote version once under copyRel on both sides.
-		// Run downloads copyRel first, uploads it as a new remote file, then
-		// uploads l.Rel as a revision, recording both in the index.
 		copyRel := conflictCopyPath(l.Rel, *plan)
 		plan.used[copyRel] = true
 		plan.Downloads = append(plan.Downloads, Item{Rel: copyRel, Remote: r, Copy: true})
 		plan.Uploads = append(plan.Uploads, Item{Rel: copyRel, Copy: true})
 		plan.Revisions = append(plan.Revisions, Item{Rel: l.Rel, Size: l.Size, ModTime: l.ModTime, Remote: r, dependsOnCopy: copyRel})
-		// The report names the copy, so the UI can see where both versions went.
-		if n := len(plan.Conflicts); n > 0 {
-			plan.Conflicts[n-1].Copy = copyRel
-		}
+		last.Copy = copyRel
+		last.Resolved = true
 	case RemoteWins:
-		// Reported by the caller; nothing to do.
+		// No operation planned; caller still owns resolution.
 	}
 }
 

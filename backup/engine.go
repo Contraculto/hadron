@@ -21,6 +21,9 @@
 // revision uploads only after the conflict copy downloaded cleanly locally;
 // if the copy's upload fails, the complete local copy stays on disk and is
 // uploaded as an ordinary new file on the next run.
+// Conflict.Resolved marks entries the chosen policy handled in that run;
+// entries with Resolved=false (for example file/folder collisions) still need
+// caller review.
 //
 // When DeleteRemote or DeleteLocal is enabled, a plan deleting more than
 // MaxDeleteRatio (default 0.5) of tracked index files fails with

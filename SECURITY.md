@@ -280,11 +280,13 @@ guidelines in <https://github.com/ProtonDriveApps/sdk#usage-guidelines-for-perso
   HTTP requests (0 or negative selects the default), block network transfers on
   a `drive.Client` share a client-wide semaphore (`WithBlockConcurrency`, default
   6) and per-file block workers (`WithParallelism`). The library honors full
-  `Retry-After` durations (integer seconds or HTTP-date) on HTTP 429 and 503
-  responses with context-interruptible sleeps, backs off exponentially from 10s
-  up to 2 minutes on 429 without `Retry-After` (or `Config.Backoff` when set),
-  treats 408 and 499 as retryable alongside 429/5xx (up to 3 retries, with 5xx
-  backoff capped at 60s), and never replays non-idempotent POSTs after transport
-  errors without a response. When a `Retry-After` exceeds what callers want to
-  block on, pass a deadline or cancel the context and schedule the next run for
-  later.
+  `Retry-After` durations (integer seconds or HTTP-date) up to
+  `Config.MaxRetryAfter` (default 5m) on HTTP 429 and 503 responses with
+  context-interruptible sleeps, backs off exponentially from 10s up to 2
+  minutes on 429 without `Retry-After` (or `Config.Backoff` when set), treats
+  408 and 499 as retryable alongside 429/5xx (up to 3 retries, with 5xx backoff
+  capped at 60s), and never replays non-idempotent POSTs after transport
+  errors without a response. Longer server cooldowns return the `*api.Error`
+  immediately with `RetryAfter` populated (unless `MaxRetryAfter < 0` opts out)
+  so callers schedule a cancellable timer instead of blocking a pair lock;
+  always retry only once that full `Retry-After` has elapsed.

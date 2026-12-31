@@ -157,8 +157,11 @@ How Hadron aligns with those guidelines:
   concurrent file uploads (default sequential at `<= 1`; 4 to 8 concurrent files
   is a sensible range because each file buffers up to 32 MiB of encrypted blocks
   before spooling). On 429 and 503 responses with `Retry-After` (delay-seconds
-  or HTTP-date), `api` sleeps the full requested duration, interrupted by context
-  cancellation. A 429 without `Retry-After` backs off exponentially from 10s up
+  or HTTP-date), `api` sleeps durations up to `Config.MaxRetryAfter` (default 5m,
+  negative disables the cap) in full, interrupted by context cancellation.
+  Longer server cooldowns return immediately with `Error.RetryAfter` set so
+  callers can schedule a timer rather than holding worker locks asleep.
+  A 429 without `Retry-After` backs off exponentially from 10s up
   to 2 minutes with jitter. Retries cover HTTP 408, 429, 499 and 5xx plus
   idempotent transport failures, with up to 3 retries; 5xx exponential backoff
   uses 500ms base with up to 50% jitter capped at 60s. Non-idempotent POST

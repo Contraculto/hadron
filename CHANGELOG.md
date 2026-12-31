@@ -18,6 +18,13 @@ pre-1.0: the API may still change between minor versions.
 - `drive.Client.ValidateMoveTarget` and `drive.ErrMoveCycle`: `Move` rejects
   moving a folder into itself or a descendant (or cyclic/deep parent metadata
   over 256 levels) with a typed error before calling `move-multiple`.
+- `backup.Conflict.Resolved` distinguishes conflicts already handled by the run's
+  policy (including one-run `KeepBoth`) from collisions or policy decisions that
+  still need caller review.
+- `api.Config.MaxRetryAfter` (default 5m, negative disables the cap): server
+  `Retry-After` cooldowns longer than the cap return the `*api.Error`
+  immediately with `RetryAfter` populated so callers schedule a timer instead
+  of holding locks asleep for hours.
 
 ### Fixed
 

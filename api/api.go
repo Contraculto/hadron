@@ -25,8 +25,12 @@ const (
 	DefaultMaxConcurrency = 15
 	DefaultRequestTimeout = 30 * time.Second
 	DefaultStorageTimeout = 10 * time.Minute
-	maxRawBody            = 256 << 20
-	maxStorageErrBody     = 1 << 20
+	// DefaultMaxRetryAfter is the longest server Retry-After duration slept
+	// inline by withRetry (5m). Longer server cooldowns are returned to the
+	// caller with Error.RetryAfter populated instead of blocking a worker.
+	DefaultMaxRetryAfter = 5 * time.Minute
+	maxRawBody           = 256 << 20
+	maxStorageErrBody    = 1 << 20
 )
 
 // Session refreshes authentication tokens. Implemented by auth.Session.
@@ -59,6 +63,13 @@ type Config struct {
 	// 0 uses DefaultStorageTimeout (10m); a negative value disables the
 	// timeout. Not applied when the caller's ctx has an earlier deadline.
 	StorageTimeout time.Duration
+	// MaxRetryAfter caps a single inline Retry-After sleep on HTTP 429/503.
+	// 0 uses DefaultMaxRetryAfter (5m); a negative value opts out of the cap
+	// (the caller's ctx must then carry a deadline or cancellation). When the
+	// server's Retry-After exceeds the cap, withRetry returns the API error
+	// immediately with RetryAfter populated so the caller can schedule a
+	// cancellable timer instead of holding worker/pair locks asleep.
+	MaxRetryAfter time.Duration
 	// OnRequirements, when non-nil, is called once per response carrying
 	// x-pm-drive-requirements or x-pm-drive-platform-requirements, with both
 	// headers parsed together. Called without client locks held.
@@ -73,6 +84,7 @@ type Client struct {
 	backoff        time.Duration
 	requestTimeout time.Duration
 	storageTimeout time.Duration
+	maxRetryAfter  time.Duration
 	onRequirements func(Requirements)
 	cfgErr         error
 	auth           atomic.Pointer[authCreds]
@@ -128,6 +140,10 @@ func New(cfg Config) *Client {
 	if storageTimeout == 0 {
 		storageTimeout = DefaultStorageTimeout
 	}
+	maxRetryAfter := cfg.MaxRetryAfter
+	if maxRetryAfter == 0 {
+		maxRetryAfter = DefaultMaxRetryAfter
+	}
 	c := &Client{
 		baseURL:        base,
 		appVersion:     cfg.AppVersion,
@@ -135,6 +151,7 @@ func New(cfg Config) *Client {
 		backoff:        cfg.Backoff,
 		requestTimeout: reqTimeout,
 		storageTimeout: storageTimeout,
+		maxRetryAfter:  maxRetryAfter,
 		onRequirements: cfg.OnRequirements,
 		sem:            make(chan struct{}, maxConc),
 	}

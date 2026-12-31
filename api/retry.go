@@ -27,10 +27,13 @@ const (
 // operation server-side.
 //
 // On HTTP 429 (and 503) a server Retry-After (integer seconds or HTTP-date)
-// is slept in full without the 60s backoff cap, interruptibly by ctx. A 429
-// without Retry-After uses the test-configured backoff when set, else 10s *
-// 2^attempt plus jitter capped at 2 minutes. If retries are exhausted the
-// *Error is returned with RetryAfter populated.
+// up to MaxRetryAfter (default 5m) is slept in full without the 60s backoff
+// cap, interruptibly by ctx. A longer Retry-After is returned immediately in
+// the *Error with RetryAfter populated so callers can schedule a timer rather
+// than blocking a worker lock. A 429 without Retry-After uses the
+// test-configured backoff when set, else 10s * 2^attempt plus jitter capped
+// at 2 minutes. If retries are exhausted the *Error is returned with
+// RetryAfter populated.
 //
 // If a request returns HTTP 401 and the client has a registered Session,
 // withRetry attempts to refresh the access token once and retries the
@@ -71,6 +74,9 @@ func (c *Client) withRetry(ctx context.Context, method string, fn func() error) 
 		}
 
 		if !Retryable(err) || attempt == maxRetries {
+			return err
+		}
+		if apiErr != nil && c.maxRetryAfter > 0 && apiErr.RetryAfter > c.maxRetryAfter {
 			return err
 		}
 
