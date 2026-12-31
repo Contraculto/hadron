@@ -218,7 +218,7 @@ C# `v0.38.0`):
 
 ## Requirements
 
-- Go 1.27 or later (matches `go.mod`).
+- Go 1.26.0 or later (matches `go.mod`).
 - A Proton account. Proton's third-party guidelines currently cover personal,
   non-commercial use.
 - An OS keyring service for `session`: Secret Service over D-Bus on Linux

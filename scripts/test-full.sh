@@ -77,7 +77,7 @@ record() { # record <description> <status>
 
 step "check go"
 if ! command -v go >/dev/null 2>&1; then
-    unverified "go: not installed on this workstation (install Go 1.27+ and re-run)"
+    unverified "go: not installed on this workstation (install Go 1.26+ and re-run)"
 fi
 if [[ ! -f "$ROOT/go.sum" ]]; then
     unverified "go.sum: missing at $ROOT/go.sum (restore the module checksums before running the gate)"
@@ -96,7 +96,7 @@ cp "$ROOT/go.sum" "$tmp/smoke/go.sum"
 cat > "$tmp/smoke/go.mod" <<EOF
 module protonbackupfullsmoke
 
-go 1.27
+go 1.26.0
 
 require github.com/Contraculto/hadron v0.0.0
 

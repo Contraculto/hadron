@@ -16,7 +16,7 @@ unverified() {
 }
 
 command -v go >/dev/null 2>&1 ||
-    unverified "go: not installed on this workstation (install Go 1.27+ and re-run)"
+    unverified "go: not installed on this workstation (install Go 1.26+ and re-run)"
 command -v golangci-lint >/dev/null 2>&1 ||
     unverified "golangci-lint: not installed on this workstation (install golangci-lint 2.16.0: https://golangci-lint.run/welcome/install/)"
 

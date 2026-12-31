@@ -1,6 +1,6 @@
 module github.com/Contraculto/hadron
 
-go 1.27
+go 1.26.0
 
 require (
 	github.com/ProtonMail/go-crypto v1.5.2
