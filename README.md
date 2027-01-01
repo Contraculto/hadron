@@ -1,9 +1,10 @@
 # Hadron
 
-Hadron is a Go library for Proton Drive: SRP login, OpenPGP and v1.5 AEAD file
-blocks, an encrypted SQLite metadata cache, a Drive client, and a local/Drive
-sync engine. It is an unofficial third-party library, maintained independently
-of Proton AG. This source code is not endorsed or supported by Proton.
+A Go library for Proton Drive with SRP login, OpenPGP and v1.5 AEAD blocks, an
+encrypted SQLite metadata cache, a Drive client and a local/Drive sync engine.
+It is an unofficial third-party library, not endorsed or supported by Proton AG.
+
+Website: [contraculto.com/hadron](https://contraculto.com/hadron/)
 
 License: MIT. Status: pre-1.0. Exported APIs and configuration defaults can
 still change between minor versions, so pin a version tag in `go.mod`.
